@@ -1,0 +1,149 @@
+export interface SystemSubcategory {
+  key: string;
+  label: string;
+  totalRoms: number;
+  haveCount: number;
+}
+
+export interface SystemSummary {
+  id: number;
+  name: string;
+  description: string;
+  version: string;
+  datPath: string;
+  romFolder: string | null;
+  lastScanned: string | null;
+  totalRoms: number;
+  haveCount: number;
+  missingCount: number;
+  badHashCount: number;
+  extraCount: number;
+  folderHasFiles: boolean;
+  subcategories: SystemSubcategory[];
+}
+
+export type RomStatus = "have" | "missing" | "bad_hash";
+
+export interface RomEntryView {
+  id: number;
+  systemId: number;
+  systemName: string;
+  gameName: string;
+  romName: string;
+  region: string;
+  size: number | null;
+  crc: string | null;
+  md5: string | null;
+  sha1: string | null;
+  serial?: string | null;
+  status: RomStatus;
+  classification: string;
+  matchedFilePath: string | null;
+  matchedFileSize: number | null;
+  matchedCrc: string | null;
+}
+
+export interface ExtraFileView {
+  id: number;
+  systemId: number;
+  systemName: string;
+  filePath: string;
+  fileName: string;
+  archiveMember: string | null;
+  fileSize: number;
+  crc: string | null;
+  sha1: string | null;
+  reason: string;
+  classification: string;
+  matchedSystemName: string | null;
+  matchedGameName: string | null;
+}
+
+export interface ScanProgress {
+  systemId: number;
+  systemName: string;
+  phase: string;
+  current: number;
+  total: number;
+  currentFile: string;
+}
+
+export interface AppSettings {
+  sevenZipPath: string;
+  chdmanPath: string;
+  raUsername: string;
+  raApiKey: string;
+  mainRomFolder: string;
+  hideEmptyConsoles: boolean;
+  oneG1rEnabled: boolean;
+  oneG1rRegionOrder: string;
+}
+
+export interface OrganizeOptions {
+  createMissingFolders: boolean;
+  renameFolders: boolean;
+  nestByManufacturer: boolean;
+}
+
+export interface CatalogEntryView {
+  id: string;
+  systemName: string;
+  category: string;
+  alreadyImported: boolean;
+}
+
+export interface DiscoverResult {
+  mainFolder: string;
+  matchedCount: number;
+  downloadedCount: number;
+  unmatchedFolders: string[];
+}
+
+export interface FileOpItem {
+  id: number;
+  sourcePath: string;
+  targetPath: string;
+  label: string;
+  status: "ready" | "skip";
+  reason: string | null;
+}
+
+export interface FileOpPreview {
+  action: string;
+  readyCount: number;
+  skipCount: number;
+  items: FileOpItem[];
+}
+
+export interface FileOpResult {
+  succeeded: number;
+  skipped: number;
+  failed: number;
+  errors: string[];
+}
+
+export interface IngestProgress {
+  phase: string;
+  current: number;
+  total: number;
+  currentFile: string;
+}
+
+export interface IngestResultItem {
+  fileName: string;
+  sourcePath: string;
+  targetPath: string | null;
+  systemName: string | null;
+  gameName: string | null;
+  status: "moved" | "already_placed" | "skipped" | "unmatched" | "error";
+  reason: string | null;
+}
+
+export interface IngestResult {
+  totalFiles: number;
+  movedCount: number;
+  skippedCount: number;
+  unmatchedCount: number;
+  errorCount: number;
+  items: IngestResultItem[];
+}

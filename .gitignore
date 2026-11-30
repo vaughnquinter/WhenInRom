@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Build outputs & binaries
+dist/
+dist-ssr/
+src-tauri/target/
+Romulation.exe
+
+# Local runtime data (DB, WebView cache, DATs)
+data/
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
