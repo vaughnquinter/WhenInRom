@@ -1,5 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    romulation_lib::run()
+    wheninrom_lib::run()
 }

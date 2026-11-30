@@ -39,7 +39,7 @@ export function DropIngestOverlay({
               Drop ROM Files or Folders
             </h3>
             <p className="text-xs text-zinc-300 leading-relaxed">
-              Romulation will hash, identify, and move matching ROMs into their
+              WhenInRom will hash, identify, and move matching ROMs into their
               linked system folders automatically. Unmatched files are left
               untouched.
             </p>

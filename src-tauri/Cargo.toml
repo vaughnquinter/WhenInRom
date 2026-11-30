@@ -1,12 +1,12 @@
 [package]
-name = "romulation"
+name = "wheninrom"
 version = "0.1.0"
 description = "Clean, modern ROM collection scanner and tracker"
-authors = ["Romulation"]
+authors = ["WhenInRom"]
 edition = "2021"
 
 [lib]
-name = "romulation_lib"
+name = "wheninrom_lib"
 crate-type = ["rlib"]
 
 [build-dependencies]

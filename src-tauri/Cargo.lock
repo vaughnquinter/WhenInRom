@@ -2783,28 +2783,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "romulation"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "crc32fast",
- "hex",
- "md-5",
- "quick-xml 0.37.5",
- "rayon",
- "regex-lite",
- "rusqlite",
- "serde",
- "serde_json",
- "sha1",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "walkdir",
- "zip",
-]
-
-[[package]]
 name = "rusqlite"
 version = "0.32.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4357,6 +4335,28 @@ dependencies = [
  "thiserror 2.0.21",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "wheninrom"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "crc32fast",
+ "hex",
+ "md-5",
+ "quick-xml 0.37.5",
+ "rayon",
+ "regex-lite",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "walkdir",
+ "zip",
 ]
 
 [[package]]

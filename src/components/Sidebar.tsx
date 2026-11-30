@@ -154,7 +154,7 @@ export function Sidebar({
         </div>
         <div>
           <h1 className="text-sm font-semibold tracking-tight text-zinc-100">
-            Romulation
+            WhenInRom
           </h1>
           <p className="text-xs text-zinc-500">ROM Scanner & Tracker</p>
         </div>

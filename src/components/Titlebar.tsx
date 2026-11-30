@@ -56,7 +56,7 @@ export function Titlebar() {
       >
         <Gamepad2 className="w-3.5 h-3.5 text-indigo-400 pointer-events-none" />
         <span className="font-medium text-zinc-200 pointer-events-none">
-          Romulation
+          WhenInRom
         </span>
       </div>
 

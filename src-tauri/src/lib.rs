@@ -71,19 +71,33 @@ fn resolve_dat_path(dats_dir: &Path, stored: &str) -> PathBuf {
 }
 
 fn migrate_legacy_app_data(legacy_dir: &Path, data_dir: &Path, dats_dir: &Path) {
-    let target_db = data_dir.join("romulation.db");
-    let legacy_db = legacy_dir.join("romulation.db");
-    if target_db.exists() || legacy_dir == data_dir || !legacy_db.exists() {
+    let target_db = data_dir.join("wheninrom.db");
+    if target_db.exists() || legacy_dir == data_dir {
         return;
     }
+
+    let legacy_pairs = [
+        ("wheninrom.db", "wheninrom.db-wal", "wheninrom.db-shm"),
+        ("romulation.db", "romulation.db-wal", "romulation.db-shm"),
+    ];
+    let matched_pair = legacy_pairs
+        .iter()
+        .find(|(db, _, _)| legacy_dir.join(db).exists());
+    let Some((src_db, src_wal, src_shm)) = matched_pair else {
+        return;
+    };
 
     let _ = std::fs::create_dir_all(data_dir);
     let _ = std::fs::create_dir_all(dats_dir);
 
-    for name in ["romulation.db", "romulation.db-wal", "romulation.db-shm"] {
-        let src = legacy_dir.join(name);
+    for (src_name, dst_name) in [
+        (*src_db, "wheninrom.db"),
+        (*src_wal, "wheninrom.db-wal"),
+        (*src_shm, "wheninrom.db-shm"),
+    ] {
+        let src = legacy_dir.join(src_name);
         if src.is_file() {
-            let _ = std::fs::copy(&src, data_dir.join(name));
+            let _ = std::fs::copy(&src, data_dir.join(dst_name));
         }
     }
 
@@ -105,7 +119,7 @@ fn migrate_legacy_app_data(legacy_dir: &Path, data_dir: &Path, dats_dir: &Path) 
     }
 
     eprintln!(
-        "[Romulation] Migrated existing data from {} to {}",
+        "[WhenInRom] Migrated existing data from {} to {}",
         legacy_dir.display(),
         data_dir.display()
     );
@@ -1179,15 +1193,28 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
-            let db_path = data_dir.join("romulation.db");
+            let db_path = data_dir.join("wheninrom.db");
             let dats_dir = data_dir.join("dats");
             let _ = std::fs::create_dir_all(&dats_dir);
+
+            if !db_path.exists() && data_dir.join("romulation.db").exists() {
+                for (old_name, new_name) in [
+                    ("romulation.db", "wheninrom.db"),
+                    ("romulation.db-wal", "wheninrom.db-wal"),
+                    ("romulation.db-shm", "wheninrom.db-shm"),
+                ] {
+                    let old_path = data_dir.join(old_name);
+                    if old_path.is_file() {
+                        let _ = std::fs::rename(&old_path, data_dir.join(new_name));
+                    }
+                }
+            }
 
             if let Ok(legacy_dir) = app.path().app_data_dir() {
                 migrate_legacy_app_data(&legacy_dir, &data_dir, &dats_dir);
             }
 
-            eprintln!("[Romulation] Opening database at: {}", db_path.display());
+            eprintln!("[WhenInRom] Opening database at: {}", db_path.display());
             let mut db = Database::open(&db_path).expect("failed to initialize database");
             let _ = db.rewrite_portable_dat_paths(&dats_dir);
             reconcile_alias_folders(&db);
@@ -1195,7 +1222,7 @@ pub fn run() {
                 db: Arc::new(Mutex::new(db)),
                 dats_dir,
             });
-            eprintln!("[Romulation] Backend initialized.");
+            eprintln!("[WhenInRom] Backend initialized.");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1229,5 +1256,5 @@ pub fn run() {
             ingest_dropped_paths,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Romulation");
+        .expect("error while running WhenInRom");
 }

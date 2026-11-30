@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Romulation",
+  "productName": "WhenInRom",
   "version": "0.1.0",
-  "identifier": "com.romulation.app",
+  "identifier": "com.wheninrom.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "Romulation",
+        "title": "WhenInRom",
         "width": 1340,
         "height": 860,
         "minWidth": 1000,

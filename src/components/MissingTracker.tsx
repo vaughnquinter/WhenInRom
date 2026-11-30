@@ -57,7 +57,7 @@ export function MissingTracker({ refreshKey }: { refreshKey: number }) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "romulation_missing_list.txt";
+    a.download = "wheninrom_missing_list.txt";
     a.click();
     URL.revokeObjectURL(url);
   };

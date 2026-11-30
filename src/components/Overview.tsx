@@ -58,10 +58,10 @@ export function Overview({
           </div>
           <div className="space-y-2">
             <h2 className="text-xl font-semibold text-zinc-100">
-              Welcome to Romulation
+              Welcome to WhenInRom
             </h2>
             <p className="text-sm text-zinc-400 leading-relaxed">
-              Point Romulation at your main ROMs folder to automatically detect
+              Point WhenInRom at your main ROMs folder to automatically detect
               system subfolders and download matching No-Intro &amp; Redump
               DATs, or preload/import DAT files manually.
             </p>
