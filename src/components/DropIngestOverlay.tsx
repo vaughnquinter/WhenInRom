@@ -4,16 +4,14 @@ import {
   CheckCircle2,
   FolderInput,
   HelpCircle,
-  Loader2,
   UploadCloud,
   X,
 } from "lucide-react";
-import type { IngestProgress, IngestResult } from "../types";
+import type { IngestResult } from "../types";
 
 interface DropIngestOverlayProps {
   isDragging: boolean;
   ingesting: boolean;
-  progress: IngestProgress | null;
   result: IngestResult | null;
   onCloseResult: () => void;
 }
@@ -21,11 +19,10 @@ interface DropIngestOverlayProps {
 export function DropIngestOverlay({
   isDragging,
   ingesting,
-  progress,
   result,
   onCloseResult,
 }: DropIngestOverlayProps) {
-  if (!isDragging && !ingesting && !result) return null;
+  if (!isDragging && !result) return null;
 
   if (isDragging && !ingesting) {
     return (
@@ -42,47 +39,6 @@ export function DropIngestOverlay({
               WhenInRom will hash, identify, and move matching ROMs into their
               linked system folders automatically. Unmatched files are left
               untouched.
-            </p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (ingesting) {
-    const total = progress?.total ?? 0;
-    const current = progress?.current ?? 0;
-    const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
-
-    return (
-      <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-zinc-950 p-6 space-y-5 shadow-2xl">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400 shrink-0">
-              <Loader2 className="w-5 h-5 animate-spin" />
-            </div>
-            <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Scanning &amp; Sorting Dropped ROMs
-              </h3>
-              <p className="text-xs text-zinc-400 capitalize mt-0.5">
-                {progress?.phase ?? "preparing"}
-                {total > 0 ? ` · ${current.toLocaleString()} / ${total.toLocaleString()}` : ""}
-              </p>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <div className="h-2 w-full rounded-full bg-zinc-800 overflow-hidden">
-              <div
-                className={`h-full bg-indigo-500 transition-all duration-200 ${
-                  total === 0 ? "animate-pulse w-1/3" : ""
-                }`}
-                style={total > 0 ? { width: `${pct}%` } : undefined}
-              />
-            </div>
-            <p className="text-[11px] font-mono text-zinc-400 truncate">
-              {progress?.currentFile || "Preparing..."}
             </p>
           </div>
         </div>

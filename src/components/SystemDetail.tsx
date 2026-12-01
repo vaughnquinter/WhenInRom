@@ -13,8 +13,10 @@ import {
   FileUp,
   FilePenLine,
 } from "lucide-react";
-import { api, formatBytes, formatPercent } from "../api";
+import { api, formatBytes, formatPercent, getPercentColorClass } from "../api";
 import type { RomEntryView, SystemSummary } from "../types";
+import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { useVirtualRows } from "../hooks/useVirtualRows";
 
 interface SystemDetailProps {
   system: SystemSummary;
@@ -26,6 +28,7 @@ interface SystemDetailProps {
   onRefreshDat: (systemId: number) => void;
   onReplaceDat: (systemId: number) => void;
   onRenameMatched: (systemId: number) => void;
+  onNotify?: (message: string) => void;
 }
 
 const REGIONS = [
@@ -57,8 +60,20 @@ export function SystemDetail({
   onRefreshDat,
   onReplaceDat,
   onRenameMatched,
+  onNotify,
 }: SystemDetailProps) {
   const [roms, setRoms] = useState<RomEntryView[]>([]);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    rom: RomEntryView;
+  } | null>(null);
+  const { scrollRef, startIdx, endIdx, topPad, bottomPad } = useVirtualRows({
+    totalCount: roms.length,
+    rowHeight: 52,
+  });
+  const visibleRoms = roms.slice(startIdx, endIdx);
+
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [regionFilter, setRegionFilter] = useState<string>(
     initialSubcategory ?? "all"
@@ -68,6 +83,19 @@ export function SystemDetail({
   const [rowLimit, setRowLimit] = useState<number | null>(500);
   const [loading, setLoading] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<number | null>(null);
+
+  const hasNonStatusFilters =
+    search.trim().length > 0 ||
+    regionFilter !== "all" ||
+    classFilter !== "all";
+  const hasAnyFilters = statusFilter !== "all" || hasNonStatusFilters;
+
+  const clearFilters = () => {
+    setStatusFilter("all");
+    setRegionFilter("all");
+    setClassFilter("all");
+    setSearch("");
+  };
 
   useEffect(() => {
     setRegionFilter(initialSubcategory ?? "all");
@@ -253,7 +281,12 @@ export function SystemDetail({
               label={`Hash Mismatch (${system.badHashCount.toLocaleString()})`}
               tone="rose"
             />
-            <span className="ml-2 text-xs font-semibold tabular-nums text-zinc-400">
+            <span
+              className={`ml-2 text-xs font-semibold tabular-nums ${getPercentColorClass(
+                activeSub ? activeSub.haveCount : system.haveCount,
+                activeSub ? activeSub.totalRoms : system.totalRoms
+              )}`}
+            >
               {activeSub
                 ? `${pct}% Complete (${activeSub.label}: ${activeSub.haveCount.toLocaleString()}/${activeSub.totalRoms.toLocaleString()})`
                 : `${pct}% Complete`}
@@ -300,7 +333,7 @@ export function SystemDetail({
       </div>
 
       {/* ROM Table */}
-      <div className="flex-1 overflow-auto">
+      <div ref={scrollRef} className="flex-1 overflow-auto">
         <table className="w-full text-left border-collapse">
           <thead className="sticky top-0 bg-zinc-950/95 backdrop-blur border-b border-zinc-800 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 z-10">
             <tr>
@@ -321,14 +354,81 @@ export function SystemDetail({
               </tr>
             ) : roms.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-12 text-center text-zinc-500">
-                  No ROMs match the current filters.
+                <td colSpan={6} className="py-14 px-8 text-center">
+                  {statusFilter === "bad_hash" && !hasNonStatusFilters ? (
+                    <div className="inline-flex flex-col items-center gap-2">
+                      <CheckCircle2 className="w-7 h-7 text-emerald-400" />
+                      <p className="text-sm font-medium text-zinc-200">
+                        0 Hash Mismatches
+                      </p>
+                      <p className="text-xs text-zinc-500">
+                        All matched ROMs in {system.name} pass hash verification.
+                      </p>
+                    </div>
+                  ) : statusFilter === "missing" &&
+                    !hasNonStatusFilters &&
+                    system.haveCount > 0 ? (
+                    <div className="inline-flex flex-col items-center gap-2">
+                      <CheckCircle2 className="w-7 h-7 text-amber-400" />
+                      <p className="text-sm font-medium text-zinc-200">
+                        Nothing Missing!
+                      </p>
+                      <p className="text-xs text-zinc-500">
+                        100% of {system.name} is verified.
+                      </p>
+                    </div>
+                  ) : !system.romFolder &&
+                    statusFilter === "have" &&
+                    !hasNonStatusFilters ? (
+                    <div className="inline-flex flex-col items-center gap-3">
+                      <FolderOpen className="w-7 h-7 text-zinc-500" />
+                      <div className="space-y-1">
+                        <p className="text-sm font-medium text-zinc-200">
+                          No ROM folder linked yet
+                        </p>
+                        <p className="text-xs text-zinc-500">
+                          Link a folder and scan to verify your {system.name} ROMs.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => onLinkFolder(system.id)}
+                        className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors cursor-pointer"
+                      >
+                        Link ROM Folder
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="inline-flex flex-col items-center gap-2.5">
+                      <Search className="w-6 h-6 text-zinc-600" />
+                      <p className="text-xs text-zinc-400">
+                        No ROMs match the current filters.
+                      </p>
+                      {hasAnyFilters && (
+                        <button
+                          onClick={clearFilters}
+                          className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-300 transition-colors cursor-pointer"
+                        >
+                          Clear Filters
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </td>
               </tr>
             ) : (
-              roms.map((rom) => (
+              <>
+                {topPad > 0 && (
+                  <tr style={{ height: topPad }} aria-hidden="true">
+                    <td colSpan={6} />
+                  </tr>
+                )}
+                {visibleRoms.map((rom) => (
                 <tr
                   key={rom.id}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setCtxMenu({ x: e.clientX, y: e.clientY, rom });
+                  }}
                   className="hover:bg-zinc-900/50 transition-colors"
                 >
                   <td className="py-2.5 pl-8 pr-4">
@@ -403,7 +503,13 @@ export function SystemDetail({
                     )}
                   </td>
                 </tr>
-              ))
+              ))}
+                {bottomPad > 0 && (
+                  <tr style={{ height: bottomPad }} aria-hidden="true">
+                    <td colSpan={6} />
+                  </tr>
+                )}
+              </>
             )}
           </tbody>
         </table>
@@ -425,6 +531,72 @@ export function SystemDetail({
           </div>
         )}
       </div>
+
+      <ContextMenu
+        position={ctxMenu ? { x: ctxMenu.x, y: ctxMenu.y } : null}
+        onClose={() => setCtxMenu(null)}
+        items={
+          ctxMenu
+            ? ([
+                ...(ctxMenu.rom.matchedFilePath
+                  ? [
+                      {
+                        label: "Reveal in Explorer",
+                        icon: <ExternalLink className="w-3.5 h-3.5" />,
+                        onClick: () =>
+                          api.revealInExplorer(ctxMenu.rom.matchedFilePath!),
+                      },
+                    ]
+                  : []),
+                {
+                  label: "Copy Game Name",
+                  icon: <Copy className="w-3.5 h-3.5" />,
+                  dividerBefore: Boolean(ctxMenu.rom.matchedFilePath),
+                  onClick: () => {
+                    navigator.clipboard.writeText(ctxMenu.rom.gameName);
+                    onNotify?.("Copied game name to clipboard.");
+                  },
+                },
+                {
+                  label: "Copy ROM Filename",
+                  icon: <Copy className="w-3.5 h-3.5" />,
+                  onClick: () => {
+                    navigator.clipboard.writeText(ctxMenu.rom.romName);
+                    onNotify?.("Copied ROM filename to clipboard.");
+                  },
+                },
+                ...(ctxMenu.rom.crc
+                  ? [
+                      {
+                        label: "Copy CRC32",
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onClick: () => {
+                          navigator.clipboard.writeText(
+                            ctxMenu.rom.crc!.toUpperCase()
+                          );
+                          onNotify?.("Copied CRC32 to clipboard.");
+                        },
+                      },
+                    ]
+                  : []),
+                ...(ctxMenu.rom.sha1
+                  ? [
+                      {
+                        label: "Copy SHA1",
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onClick: () => {
+                          navigator.clipboard.writeText(
+                            ctxMenu.rom.sha1!.toUpperCase()
+                          );
+                          onNotify?.("Copied SHA1 to clipboard.");
+                        },
+                      },
+                    ]
+                  : []),
+              ] satisfies ContextMenuItem[])
+            : []
+        }
+      />
     </div>
   );
 }

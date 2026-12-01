@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Loader2, AlertCircle, CheckCircle2, X } from "lucide-react";
+import { Loader2, AlertCircle, X } from "lucide-react";
 import { api } from "./api";
 import type {
   DiscoverResult,
@@ -24,25 +24,95 @@ import { PreloadModal } from "./components/PreloadModal";
 import { FileOpModal } from "./components/FileOpModal";
 import { DropIngestOverlay } from "./components/DropIngestOverlay";
 import { Titlebar } from "./components/Titlebar";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { ToastContainer, type ToastItem } from "./components/ToastContainer";
+import { ConfirmModal } from "./components/ConfirmModal";
+import { ActivityModal } from "./components/ActivityModal";
+import { QuickJumpModal } from "./components/QuickJumpModal";
+
+const ACTIVE_TAB_STORAGE_KEY = "wheninrom.activeTab";
+
+function loadSavedTab(): NavTab {
+  try {
+    const raw = localStorage.getItem(ACTIVE_TAB_STORAGE_KEY);
+    if (!raw) return { kind: "overview" };
+    const parsed = JSON.parse(raw) as NavTab;
+    if (parsed && typeof parsed === "object" && "kind" in parsed) {
+      return parsed;
+    }
+  } catch {
+    // Ignore invalid storage
+  }
+  return { kind: "overview" };
+}
 
 export function App() {
   const [systems, setSystems] = useState<SystemSummary[]>([]);
+  const [systemsLoading, setSystemsLoading] = useState(true);
   const [extras, setExtras] = useState<ExtraFileView[]>([]);
   const [extrasLoading, setExtrasLoading] = useState(false);
   const [extrasError, setExtrasError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<NavTab>({ kind: "overview" });
+  const [activeTab, setActiveTab] = useState<NavTab>(loadSavedTab);
   const [showEmptyFolders, setShowEmptyFolders] = useState(true);
   const [oneG1rEnabled, setOneG1rEnabled] = useState(false);
   const [preloadOpen, setPreloadOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<SystemSummary | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const nextToastId = useRef(1);
+
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const pushToast = useCallback(
+    (message: string, tone: ToastItem["tone"] = "success") => {
+      const id = nextToastId.current++;
+      setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 4500);
+    },
+    []
+  );
+
+  const setNotice = useCallback(
+    (message: string | null) => {
+      if (message) {
+        pushToast(message, "success");
+      }
+    },
+    [pushToast]
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, JSON.stringify(activeTab));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (
+      !systemsLoading &&
+      activeTab.kind === "system" &&
+      !systems.some((s) => s.id === activeTab.systemId)
+    ) {
+      setActiveTab({ kind: "overview" });
+    }
+  }, [systemsLoading, systems, activeTab]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [isDraggingDrop, setIsDraggingDrop] = useState(false);
   const [ingesting, setIngesting] = useState(false);
+  const ingestingRef = useRef(false);
   const [ingestProgress, setIngestProgress] = useState<IngestProgress | null>(null);
   const [ingestResult, setIngestResult] = useState<IngestResult | null>(null);
+  const [showIngestDetails, setShowIngestDetails] = useState(false);
   const [fileOpModal, setFileOpModal] = useState<{
     open: boolean;
     kind: "rename" | "move_wrong_system" | "move_duplicates" | "organize";
@@ -70,6 +140,8 @@ export function App() {
       setSystems(list);
     } catch (e) {
       setError(String(e));
+    } finally {
+      setSystemsLoading(false);
     }
   }, []);
 
@@ -99,6 +171,30 @@ export function App() {
     return () => cancelAnimationFrame(raf);
   }, []);
 
+  const scanAllRef = useRef<() => void>(() => {});
+  const isScanningRef = useRef(false);
+  isScanningRef.current = isScanning;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setQuickJumpOpen((prev) => !prev);
+      } else if (mod && e.key === ",") {
+        e.preventDefault();
+        setActiveTab({ kind: "settings" });
+      } else if (e.key === "F5" || (mod && e.key.toLowerCase() === "r")) {
+        e.preventDefault();
+        if (!isScanningRef.current) {
+          scanAllRef.current();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   useEffect(() => {
     loadSystems();
     api
@@ -114,10 +210,18 @@ export function App() {
     const unlistenIngest = listen<IngestProgress>("ingest-progress", (event) => {
       setIngestProgress(event.payload);
     });
+    const unlistenStartupSync = listen<boolean>("startup-sync-complete", (event) => {
+      if (event.payload) {
+        loadSystems();
+        setRefreshKey((k) => k + 1);
+      }
+    });
+    let cancelled = false;
     let unlistenDrag: (() => void) | undefined;
     try {
       getCurrentWindow()
         .onDragDropEvent(async (event) => {
+          if (cancelled) return;
           if (event.payload.type === "enter" || event.payload.type === "over") {
             setIsDraggingDrop(true);
           } else if (event.payload.type === "leave") {
@@ -126,8 +230,12 @@ export function App() {
             setIsDraggingDrop(false);
             const droppedPaths = event.payload.paths;
             if (!droppedPaths || droppedPaths.length === 0) return;
+            if (ingestingRef.current) return;
+            ingestingRef.current = true;
             setIngesting(true);
             setIngestProgress(null);
+            setIngestResult(null);
+            setShowIngestDetails(false);
             setError(null);
             try {
               const res = await api.ingestDroppedPaths(droppedPaths);
@@ -137,21 +245,28 @@ export function App() {
             } catch (e) {
               setError(String(e));
             } finally {
+              ingestingRef.current = false;
               setIngesting(false);
               setIngestProgress(null);
             }
           }
         })
         .then((fn) => {
-          unlistenDrag = fn;
+          if (cancelled) {
+            fn();
+          } else {
+            unlistenDrag = fn;
+          }
         })
         .catch(() => {});
     } catch {
       // Ignore when running outside Tauri
     }
     return () => {
+      cancelled = true;
       unlistenProgress.then((fn) => fn());
       unlistenIngest.then((fn) => fn());
+      unlistenStartupSync.then((fn) => fn());
       if (unlistenDrag) unlistenDrag();
     };
   }, [loadSystems]);
@@ -355,6 +470,7 @@ export function App() {
       setProgress(null);
     }
   };
+  scanAllRef.current = handleScanAll;
 
   const handleRefreshSystemDat = async (systemId: number) => {
     setIsScanning(true);
@@ -417,14 +533,23 @@ export function App() {
     }
   };
 
-  const handleDeleteSystem = async (systemId: number) => {
+  const handleDeleteSystem = (systemId: number) => {
+    const sys = systems.find((s) => s.id === systemId) ?? null;
+    setDeleteTarget(sys);
+  };
+
+  const confirmDeleteSystem = async () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    setDeleteTarget(null);
     try {
-      await api.deleteSystem(systemId);
-      if (activeTab.kind === "system" && activeTab.systemId === systemId) {
+      await api.deleteSystem(target.id);
+      if (activeTab.kind === "system" && activeTab.systemId === target.id) {
         setActiveTab({ kind: "overview" });
       }
       await loadSystems();
       setRefreshKey((k) => k + 1);
+      pushToast(`Removed "${target.name}" from library.`);
     } catch (e) {
       setError(String(e));
     }
@@ -555,6 +680,15 @@ export function App() {
     setRefreshKey((k) => k + 1);
   };
 
+  const handleCancelOperation = async () => {
+    try {
+      await api.cancelActiveOperation();
+      pushToast("Cancelling operation...", "info");
+    } catch {
+      // Ignore
+    }
+  };
+
   const activeSystem =
     activeTab.kind === "system"
       ? systems.find((s) => s.id === activeTab.systemId)
@@ -562,7 +696,17 @@ export function App() {
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-zinc-950 text-zinc-100 flex flex-col">
-      <Titlebar />
+      <Titlebar
+        ingesting={ingesting}
+        ingestProgress={ingestProgress}
+        ingestResult={ingestResult}
+        onCancelIngest={handleCancelOperation}
+        onOpenIngestDetails={() => setShowIngestDetails(true)}
+        onDismissIngestResult={() => {
+          setIngestResult(null);
+          setShowIngestDetails(false);
+        }}
+      />
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <Sidebar
         systems={systems}
@@ -575,6 +719,8 @@ export function App() {
         onSelectTab={setActiveTab}
         onPickMainFolder={handlePickMainFolder}
         onScanAll={handleScanAll}
+        onOpenActivity={() => setActivityOpen(true)}
+        onOpenQuickJump={() => setQuickJumpOpen(true)}
         isScanning={isScanning}
       />
 
@@ -595,22 +741,6 @@ export function App() {
           </div>
         )}
 
-        {/* Notice Banner */}
-        {notice && (
-          <div className="px-6 py-2.5 bg-emerald-950/70 border-b border-emerald-800/60 text-emerald-200 text-xs flex items-center justify-between gap-3">
-            <span className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              {notice}
-            </span>
-            <button
-              onClick={() => setNotice(null)}
-              className="p-1 hover:bg-emerald-900/60 rounded cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
         {/* Live Scan Progress Bar */}
         {isScanning && progress && (
           <div className="px-6 py-2.5 bg-indigo-950/60 border-b border-indigo-800/50 text-xs flex items-center justify-between gap-4">
@@ -623,19 +753,29 @@ export function App() {
                 ({progress.phase}) · {progress.currentFile}
               </span>
             </div>
-            {progress.total > 0 && (
-              <span className="tabular-nums text-indigo-300 font-medium shrink-0">
-                {progress.current} / {progress.total}
-              </span>
-            )}
+            <div className="flex items-center gap-3 shrink-0">
+              {progress.total > 0 && (
+                <span className="tabular-nums text-indigo-300 font-medium">
+                  {progress.current} / {progress.total}
+                </span>
+              )}
+              <button
+                onClick={handleCancelOperation}
+                className="px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 font-medium transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         )}
 
         {/* Content Area */}
         <div className="flex-1 overflow-y-auto">
+          <ErrorBoundary onReset={() => setActiveTab({ kind: "overview" })}>
           {activeTab.kind === "overview" && (
             <Overview
               systems={systems}
+              isLoading={systemsLoading}
               showEmptyFolders={showEmptyFolders}
               isScanning={isScanning}
               onPickMainFolder={handlePickMainFolder}
@@ -661,11 +801,18 @@ export function App() {
               onRefreshDat={handleRefreshSystemDat}
               onReplaceDat={handleReplaceSystemDat}
               onRenameMatched={openRenameModal}
+              onNotify={(msg) => pushToast(msg, "info")}
             />
           )}
 
           {activeTab.kind === "missing" && (
-            <MissingTracker refreshKey={refreshKey} />
+            <MissingTracker
+              refreshKey={refreshKey}
+              onOpenSystem={(id) =>
+                setActiveTab({ kind: "system", systemId: id })
+              }
+              onNotify={(msg) => pushToast(msg, "info")}
+            />
           )}
 
           {activeTab.kind === "extras" && (
@@ -680,6 +827,7 @@ export function App() {
               }
               onMoveWrongSystem={openMoveWrongSystemModal}
               onMoveDuplicates={openMoveDuplicatesModal}
+              onNotify={(msg) => pushToast(msg, "info")}
             />
           )}
 
@@ -702,6 +850,7 @@ export function App() {
               onRefreshAllDats={handleRefreshAllDats}
             />
           )}
+          </ErrorBoundary>
         </div>
       </main>
       </div>
@@ -728,10 +877,34 @@ export function App() {
       <DropIngestOverlay
         isDragging={isDraggingDrop}
         ingesting={ingesting}
-        progress={ingestProgress}
-        result={ingestResult}
-        onCloseResult={() => setIngestResult(null)}
+        result={showIngestDetails ? ingestResult : null}
+        onCloseResult={() => setShowIngestDetails(false)}
       />
+
+      <ConfirmModal
+        open={deleteTarget !== null}
+        title={`Remove ${deleteTarget?.name ?? "System"}?`}
+        description="This removes the system's DAT and scan entries from WhenInRom's database. Your ROM files and folders on disk will not be deleted."
+        confirmLabel="Remove System"
+        danger
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={confirmDeleteSystem}
+      />
+
+      <ActivityModal
+        open={activityOpen}
+        onClose={() => setActivityOpen(false)}
+      />
+
+      <QuickJumpModal
+        open={quickJumpOpen}
+        systems={systems}
+        onClose={() => setQuickJumpOpen(false)}
+        onSelectTab={setActiveTab}
+        onOpenActivity={() => setActivityOpen(true)}
+      />
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }

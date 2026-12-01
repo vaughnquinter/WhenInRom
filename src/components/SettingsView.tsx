@@ -513,7 +513,17 @@ export function SettingsView({
           </div>
         </div>
 
-        <div className="flex items-center justify-end">
+        <div className="flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => api.openDataDir()}
+            className="px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer"
+            title="Open the portable data folder containing your database, DATs, and window state"
+          >
+            <FolderOpen className="w-4 h-4 text-zinc-400" />
+            Open Data Folder
+          </button>
+
           <button
             type="submit"
             className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium flex items-center gap-2 transition-colors cursor-pointer"

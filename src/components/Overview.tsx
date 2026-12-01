@@ -9,12 +9,14 @@ import {
   Trash2,
   FolderSearch,
   Settings,
+  Loader2,
 } from "lucide-react";
-import { formatPercent } from "../api";
+import { formatPercent, getPercentColorClass } from "../api";
 import type { SystemSummary } from "../types";
 
 interface OverviewProps {
   systems: SystemSummary[];
+  isLoading?: boolean;
   showEmptyFolders: boolean;
   isScanning: boolean;
   onPickMainFolder: () => void;
@@ -28,6 +30,7 @@ interface OverviewProps {
 
 export function Overview({
   systems,
+  isLoading = false,
   showEmptyFolders,
   isScanning,
   onPickMainFolder,
@@ -48,6 +51,17 @@ export function Overview({
   const totalMissing = visibleSystems.reduce((acc, s) => acc + s.missingCount, 0);
   const totalBad = visibleSystems.reduce((acc, s) => acc + s.badHashCount, 0);
   const completionPct = formatPercent(totalHave, totalRoms, 3);
+
+  if (systems.length === 0 && isLoading) {
+    return (
+      <div className="h-full flex items-center justify-center p-8">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <Loader2 className="w-7 h-7 text-indigo-400 animate-spin" />
+          <p className="text-sm text-zinc-400">Loading your ROM collection...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (systems.length === 0) {
     return (
@@ -113,6 +127,7 @@ export function Overview({
         <StatCard
           label="Collection Progress"
           value={`${completionPct}%`}
+          valueClassName={getPercentColorClass(totalHave, totalRoms)}
           sub={`${totalHave.toLocaleString()} of ${totalRoms.toLocaleString()} verified`}
           icon={<CheckCircle2 className="w-5 h-5 text-emerald-400" />}
           accent="emerald"
@@ -145,8 +160,10 @@ export function Overview({
         <div className="flex items-center justify-between text-xs">
           <span className="font-medium text-zinc-300">Overall Completion</span>
           <span className="tabular-nums text-zinc-400">
-            {completionPct}% · {totalHave.toLocaleString()} /{" "}
-            {totalRoms.toLocaleString()} ROMs
+            <span className={getPercentColorClass(totalHave, totalRoms)}>
+              {completionPct}%
+            </span>{" "}
+            · {totalHave.toLocaleString()} / {totalRoms.toLocaleString()} ROMs
           </span>
         </div>
         <div className="h-2.5 w-full rounded-full bg-zinc-800 overflow-hidden flex">
@@ -194,7 +211,12 @@ export function Overview({
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="px-2.5 py-1 rounded-full text-xs font-semibold tabular-nums bg-zinc-800 text-zinc-200">
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-xs font-semibold tabular-nums bg-zinc-800 ${getPercentColorClass(
+                        sys.haveCount,
+                        sys.totalRoms
+                      )}`}
+                    >
                       {pctStr}%
                     </span>
                     <button
@@ -282,11 +304,13 @@ export function Overview({
 function StatCard({
   label,
   value,
+  valueClassName,
   sub,
   icon,
 }: {
   label: string;
   value: string;
+  valueClassName?: string;
   sub: string;
   icon: React.ReactNode;
   accent: string;
@@ -298,7 +322,11 @@ function StatCard({
         {icon}
       </div>
       <div>
-        <div className="text-2xl font-semibold tracking-tight text-zinc-100 tabular-nums">
+        <div
+          className={`text-2xl font-semibold tracking-tight tabular-nums ${
+            valueClassName ?? "text-zinc-100"
+          }`}
+        >
           {value}
         </div>
         <div className="text-xs text-zinc-500 mt-0.5">{sub}</div>

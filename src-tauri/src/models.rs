@@ -113,6 +113,9 @@ pub struct IngestProgress {
     pub current: usize,
     pub total: usize,
     pub current_file: String,
+    pub moved_count: usize,
+    pub skipped_count: usize,
+    pub unmatched_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,4 +197,14 @@ pub struct ParsedRomEntry {
     pub md5: Option<String>,
     pub sha1: Option<String>,
     pub serial: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityEntry {
+    pub id: i64,
+    pub timestamp: String,
+    pub kind: String,
+    pub summary: String,
+    pub details: String,
 }

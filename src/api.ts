@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
+  ActivityEntry,
   AppSettings,
   CatalogEntryView,
   DiscoverResult,
@@ -34,6 +35,8 @@ export const api = {
     invoke<SystemSummary>("scan_system", { systemId }),
 
   scanAllSystems: () => invoke<SystemSummary[]>("scan_all_systems"),
+
+  cancelActiveOperation: () => invoke<void>("cancel_active_operation"),
 
   getSystemRoms: (
     systemId: number,
@@ -92,6 +95,16 @@ export const api = {
     }),
 
   refreshAllDats: () => invoke<SystemSummary[]>("refresh_all_dats"),
+
+  openDataDir: () => invoke<void>("open_data_dir"),
+
+  getActivityLog: (limit = 100) =>
+    invoke<ActivityEntry[]>("get_activity_log", { limit }),
+
+  clearActivityLog: () => invoke<void>("clear_activity_log"),
+
+  searchAllRoms: (query: string, limit = 30) =>
+    invoke<RomEntryView[]>("search_all_roms", { query, limit }),
 
   previewCanonicalRename: (systemId: number) =>
     invoke<FileOpPreview>("preview_canonical_rename", { systemId }),
@@ -195,4 +208,18 @@ export function formatBytes(bytes: number | null | undefined): string {
 export function formatPercent(have: number, total: number, decimals = 2): string {
   if (total <= 0) return (0).toFixed(decimals);
   return ((have / total) * 100).toFixed(decimals);
+}
+
+export function getPercentColorClass(have: number, total: number): string {
+  if (total > 0 && have >= total) {
+    return "text-amber-400 font-bold";
+  }
+  const pct = total > 0 ? (have / total) * 100 : 0;
+  if (pct >= 90) {
+    return "text-emerald-400";
+  }
+  if (pct >= 70) {
+    return "text-sky-400";
+  }
+  return "text-zinc-100";
 }

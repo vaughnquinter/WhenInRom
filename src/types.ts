@@ -127,6 +127,9 @@ export interface IngestProgress {
   current: number;
   total: number;
   currentFile: string;
+  movedCount: number;
+  skippedCount: number;
+  unmatchedCount: number;
 }
 
 export interface IngestResultItem {
@@ -146,4 +149,12 @@ export interface IngestResult {
   unmatchedCount: number;
   errorCount: number;
   items: IngestResultItem[];
+}
+
+export interface ActivityEntry {
+  id: number;
+  timestamp: string;
+  kind: string;
+  summary: string;
+  details: string;
 }

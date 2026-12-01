@@ -17,8 +17,10 @@ import {
   Folder,
   FolderOpen,
   Layers,
+  History,
+  Search,
 } from "lucide-react";
-import { formatPercent } from "../api";
+import { formatPercent, getPercentColorClass } from "../api";
 import type { SystemSummary } from "../types";
 
 function splitSystemName(name: string): {
@@ -65,6 +67,8 @@ interface SidebarProps {
   onSelectTab: (tab: NavTab) => void;
   onPickMainFolder: () => void;
   onScanAll: () => void;
+  onOpenActivity: () => void;
+  onOpenQuickJump: () => void;
   isScanning: boolean;
 }
 
@@ -79,10 +83,26 @@ export function Sidebar({
   onSelectTab,
   onPickMainFolder,
   onScanAll,
+  onOpenActivity,
+  onOpenQuickJump,
   isScanning,
 }: SidebarProps) {
-  const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>({});
-  const [expandedMfgs, setExpandedMfgs] = useState<Record<string, boolean>>({});
+  const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("wheninrom.sidebar.expandedSystems");
+      return raw ? (JSON.parse(raw) as Record<number, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [expandedMfgs, setExpandedMfgs] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem("wheninrom.sidebar.expandedMfgs");
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [extrasExpanded, setExtrasExpanded] = useState<boolean | null>(null);
 
   const visibleSystems = showEmptyFolders
@@ -107,17 +127,39 @@ export function Sidebar({
     isExtrasSelected && (!activeTab.category || activeTab.category === "all");
 
   const toggleExpand = (systemId: number) => {
-    setExpandedIds((prev) => ({
-      ...prev,
-      [systemId]: !(prev[systemId] ?? false),
-    }));
+    setExpandedIds((prev) => {
+      const next = {
+        ...prev,
+        [systemId]: !(prev[systemId] ?? false),
+      };
+      try {
+        localStorage.setItem(
+          "wheninrom.sidebar.expandedSystems",
+          JSON.stringify(next)
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
   };
 
   const toggleMfg = (mfg: string, currentlyExpanded: boolean) => {
-    setExpandedMfgs((prev) => ({
-      ...prev,
-      [mfg]: !currentlyExpanded,
-    }));
+    setExpandedMfgs((prev) => {
+      const next = {
+        ...prev,
+        [mfg]: !currentlyExpanded,
+      };
+      try {
+        localStorage.setItem(
+          "wheninrom.sidebar.expandedMfgs",
+          JSON.stringify(next)
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
   };
 
   const manufacturerGroups = (() => {
@@ -179,6 +221,18 @@ export function Sidebar({
             className={`w-3.5 h-3.5 ${isScanning ? "animate-spin" : ""}`}
           />
           Scan All Systems
+        </button>
+        <button
+          onClick={onOpenQuickJump}
+          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-200 text-xs transition-colors cursor-pointer"
+        >
+          <span className="flex items-center gap-1.5">
+            <Search className="w-3.5 h-3.5" />
+            Quick Jump...
+          </span>
+          <kbd className="px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-[10px] text-zinc-500">
+            Ctrl+K
+          </kbd>
         </button>
       </div>
 
@@ -346,8 +400,6 @@ export function Sidebar({
                   0
                 );
                 const mfgPct = formatPercent(mfgHave, mfgTotal, 1);
-                const mfgComplete = mfgTotal > 0 && mfgHave === mfgTotal;
-                const mfgHasAny = mfgHave > 0;
 
                 return (
                   <div key={manufacturer} className="space-y-0.5">
@@ -378,13 +430,10 @@ export function Sidebar({
                         </span>
                       </span>
                       <span
-                        className={`text-[10px] tabular-nums font-medium shrink-0 ${
-                          mfgComplete
-                            ? "text-emerald-400"
-                            : mfgHasAny
-                              ? "text-indigo-400"
-                              : "text-zinc-500"
-                        }`}
+                        className={`text-[10px] tabular-nums font-medium shrink-0 ${getPercentColorClass(
+                          mfgHave,
+                          mfgTotal
+                        )}`}
                       >
                         {mfgPct}%
                       </span>
@@ -398,10 +447,6 @@ export function Sidebar({
                             sys.totalRoms,
                             2
                           );
-                          const sysComplete =
-                            sys.totalRoms > 0 &&
-                            sys.haveCount === sys.totalRoms;
-                          const sysHasAny = sys.haveCount > 0;
                           const isSelectedSystem =
                             activeTab.kind === "system" &&
                             activeTab.systemId === sys.id;
@@ -464,13 +509,10 @@ export function Sidebar({
                                     </span>
                                   </div>
                                   <span
-                                    className={`text-[11px] tabular-nums shrink-0 font-medium ${
-                                      sysComplete
-                                        ? "text-emerald-400"
-                                        : sysHasAny
-                                          ? "text-indigo-400"
-                                          : "text-zinc-500"
-                                    }`}
+                                    className={`text-[11px] tabular-nums shrink-0 font-medium ${getPercentColorClass(
+                                      sys.haveCount,
+                                      sys.totalRoms
+                                    )}`}
                                   >
                                     {pctStr}%
                                   </span>
@@ -488,10 +530,6 @@ export function Sidebar({
                                       sub.totalRoms,
                                       2
                                     );
-                                    const subComplete =
-                                      sub.totalRoms > 0 &&
-                                      sub.haveCount === sub.totalRoms;
-                                    const subHasAny = sub.haveCount > 0;
                                     return (
                                       <button
                                         key={sub.key}
@@ -519,13 +557,10 @@ export function Sidebar({
                                             {sub.haveCount}/{sub.totalRoms}
                                           </span>
                                           <span
-                                            className={`text-[10px] font-medium ${
-                                              subComplete
-                                                ? "text-emerald-400"
-                                                : subHasAny
-                                                  ? "text-indigo-400"
-                                                  : "text-zinc-500"
-                                            }`}
+                                            className={`text-[10px] font-medium ${getPercentColorClass(
+                                              sub.haveCount,
+                                              sub.totalRoms
+                                            )}`}
                                           >
                                             {subPctStr}%
                                           </span>
@@ -548,8 +583,14 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Footer Settings */}
-      <div className="p-3 border-t border-zinc-800/80">
+      {/* Footer Settings & Activity */}
+      <div className="p-3 border-t border-zinc-800/80 space-y-1">
+        <NavButton
+          active={false}
+          onClick={onOpenActivity}
+          icon={<History className="w-4 h-4" />}
+          label="Recent Activity"
+        />
         <NavButton
           active={activeTab.kind === "settings"}
           onClick={() => onSelectTab({ kind: "settings" })}

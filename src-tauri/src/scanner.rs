@@ -6,10 +6,10 @@ use rayon::prelude::*;
 use sha1::Sha1;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 use tauri::{AppHandle, Emitter};
 use walkdir::WalkDir;
@@ -49,6 +49,7 @@ pub fn run_scan(
     dat_roms: &[RomEntryView],
     settings: &AppSettings,
     scan_cache: &ScanCacheMap,
+    cancel_flag: &AtomicBool,
 ) -> Result<ScanOutput> {
     let _ = app.emit(
         "scan-progress",
@@ -114,6 +115,9 @@ pub fn run_scan(
     )> = files
         .par_iter()
         .map(|path| {
+            if cancel_flag.load(Ordering::Relaxed) {
+                return (Vec::new(), None);
+            }
             let idx = counter.fetch_add(1, Ordering::Relaxed) + 1;
             if idx % 10 == 0 || idx == total {
                 let _ = app.emit(
@@ -175,6 +179,10 @@ pub fn run_scan(
             (cands, cache_entry)
         })
         .collect();
+
+    if cancel_flag.load(Ordering::Relaxed) {
+        return Err(anyhow::anyhow!("Scan cancelled by user."));
+    }
 
     let mut candidates: Vec<ScannedCandidate> = Vec::new();
     let mut new_cache_entries: Vec<(String, i64, i64, Vec<ScannedCandidate>)> = Vec::new();
@@ -761,6 +769,24 @@ fn inspect_zip(path: &Path) -> Vec<ScannedCandidate> {
         .unwrap_or("")
         .to_string();
     let file_path = path.display().to_string();
+    inspect_zip_archive(&mut archive, &file_path, &file_name)
+}
+
+pub(crate) fn inspect_zip_bytes(bytes: &[u8], file_name: &str) -> Vec<ScannedCandidate> {
+    let mut archive = match zip::ZipArchive::new(Cursor::new(bytes)) {
+        Ok(a) => a,
+        Err(_) => return vec![],
+    };
+    inspect_zip_archive(&mut archive, file_name, file_name)
+}
+
+fn inspect_zip_archive<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    file_path: &str,
+    file_name: &str,
+) -> Vec<ScannedCandidate> {
+    let file_path = file_path.to_string();
+    let file_name = file_name.to_string();
 
     let mut out = Vec::new();
     for i in 0..archive.len() {
@@ -795,7 +821,7 @@ fn inspect_zip(path: &Path) -> Vec<ScannedCandidate> {
         ) && size > 0
             && size <= 16_777_216
         {
-            compute_zip_member_headerless_crc(&mut archive, i, &member_ext, size)
+            compute_zip_member_headerless_crc(archive, i, &member_ext, size)
         } else {
             (None, None)
         };
@@ -821,8 +847,8 @@ fn inspect_zip(path: &Path) -> Vec<ScannedCandidate> {
     out
 }
 
-fn compute_zip_member_headerless_crc(
-    archive: &mut zip::ZipArchive<File>,
+fn compute_zip_member_headerless_crc<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
     index: usize,
     member_ext: &str,
     size: i64,

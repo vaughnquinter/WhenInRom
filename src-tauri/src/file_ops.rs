@@ -1,4 +1,4 @@
-﻿use crate::db::Database;
+use crate::db::Database;
 use crate::models::{
     FileOpItem, FileOpPreview, FileOpResult, IngestProgress, IngestResult, IngestResultItem,
     OrganizeOptions,
@@ -6,6 +6,7 @@ use crate::models::{
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -814,6 +815,7 @@ pub fn ingest_dropped_paths(
     app: &AppHandle,
     db_arc: &Arc<Mutex<Database>>,
     paths: Vec<String>,
+    cancel_flag: &std::sync::atomic::AtomicBool,
 ) -> Result<IngestResult, String> {
     let _ = app.emit(
         "ingest-progress",
@@ -822,6 +824,9 @@ pub fn ingest_dropped_paths(
             current: 0,
             total: 0,
             current_file: "Scanning dropped items...".to_string(),
+            moved_count: 0,
+            skipped_count: 0,
+            unmatched_count: 0,
         },
     );
 
@@ -970,6 +975,9 @@ pub fn ingest_dropped_paths(
     let inspected: Vec<(PathBuf, Vec<crate::scanner::ScannedCandidate>)> = files
         .par_iter()
         .map(|path| {
+            if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                return (path.clone(), Vec::new());
+            }
             let idx = counter.fetch_add(1, Ordering::Relaxed) + 1;
             if idx % 5 == 0 || idx == total {
                 let _ = app.emit(
@@ -983,6 +991,9 @@ pub fn ingest_dropped_paths(
                             .and_then(|s| s.to_str())
                             .unwrap_or("")
                             .to_string(),
+                        moved_count: 0,
+                        skipped_count: 0,
+                        unmatched_count: 0,
                     },
                 );
             }
@@ -997,6 +1008,10 @@ pub fn ingest_dropped_paths(
         })
         .collect();
 
+    if cancel_flag.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("Ingest cancelled by user.".to_string());
+    }
+
     let _ = app.emit(
         "ingest-progress",
         IngestProgress {
@@ -1004,6 +1019,9 @@ pub fn ingest_dropped_paths(
             current: total,
             total,
             current_file: "Sorting matched ROMs into system folders...".to_string(),
+            moved_count: 0,
+            skipped_count: 0,
+            unmatched_count: 0,
         },
     );
 
@@ -1030,13 +1048,27 @@ pub fn ingest_dropped_paths(
         })
     };
 
-    for (src_path, cands) in inspected {
+    for (file_idx, (src_path, cands)) in inspected.into_iter().enumerate() {
         let file_name = src_path
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
         let src_str = src_path.display().to_string();
+        if total > 0 && (total <= 50 || (file_idx + 1) % 5 == 0 || file_idx + 1 == total) {
+            let _ = app.emit(
+                "ingest-progress",
+                IngestProgress {
+                    phase: "sorting".to_string(),
+                    current: file_idx + 1,
+                    total,
+                    current_file: file_name.clone(),
+                    moved_count,
+                    skipped_count,
+                    unmatched_count,
+                },
+            );
+        }
 
         if cands.is_empty() {
             unmatched_count += 1;
@@ -1059,7 +1091,15 @@ pub fn ingest_dropped_paths(
             .unwrap_or(false);
 
         // Multi-ROM ZIP pack: extract each matched ROM into its system folder (leaving original ZIP intact)
-        if cands.len() > 1 && is_zip {
+        let has_nested_zip = is_zip
+            && cands.iter().any(|c| {
+                c.archive_member
+                    .as_deref()
+                    .map(|m| m.to_ascii_lowercase().ends_with(".zip"))
+                    .unwrap_or(false)
+            });
+
+        if (cands.len() > 1 && is_zip) || has_nested_zip {
             let Ok(zip_file) = File::open(&src_path) else {
                 error_count += 1;
                 items.push(IngestResultItem {
@@ -1087,7 +1127,8 @@ pub fn ingest_dropped_paths(
                 continue;
             };
 
-            for cand in &cands {
+            let pack_total = cands.len();
+            for (cand_idx, cand) in cands.iter().enumerate() {
                 let Some(ref member_name) = cand.archive_member else {
                     continue;
                 };
@@ -1101,18 +1142,121 @@ pub fn ingest_dropped_paths(
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| sanitize_filename(member_name));
 
-                let Some(idx) = matched_count_helper(cand) else {
-                    unmatched_count += 1;
-                    items.push(IngestResultItem {
-                        file_name: member_fname,
-                        source_path: format!("{} :: {}", src_str, member_name),
-                        target_path: None,
-                        system_name: None,
-                        game_name: None,
-                        status: "unmatched".to_string(),
-                        reason: Some("No matching hash in any imported DAT".to_string()),
-                    });
-                    continue;
+                if pack_total <= 50 || (cand_idx + 1) % 5 == 0 || cand_idx + 1 == pack_total {
+                    let _ = app.emit(
+                        "ingest-progress",
+                        IngestProgress {
+                            phase: "extracting".to_string(),
+                            current: cand_idx + 1,
+                            total: pack_total,
+                            current_file: member_fname.clone(),
+                            moved_count,
+                            skipped_count,
+                            unmatched_count,
+                        },
+                    );
+                }
+
+                const MAX_NESTED_ZIP_BYTES: u64 = 512 * 1024 * 1024;
+                let is_nested_zip = member_name.to_ascii_lowercase().ends_with(".zip");
+                let (idx, matched_size, matched_crc, nested_bytes) = if is_nested_zip {
+                    let read_res = (|| -> Result<Vec<u8>, String> {
+                        let mut entry = archive
+                            .by_name(member_name)
+                            .map_err(|e| format!("Could not read nested ZIP: {}", e))?;
+                        if entry.size() > MAX_NESTED_ZIP_BYTES {
+                            return Err("Nested ZIP exceeds 512 MB in-memory limit".to_string());
+                        }
+                        let mut buf = Vec::with_capacity(entry.size() as usize);
+                        entry
+                            .read_to_end(&mut buf)
+                            .map_err(|e| format!("Could not read nested ZIP: {}", e))?;
+                        Ok(buf)
+                    })();
+
+                    let inner_bytes = match read_res {
+                        Ok(b) => b,
+                        Err(reason) => {
+                            error_count += 1;
+                            items.push(IngestResultItem {
+                                file_name: member_fname,
+                                source_path: format!("{} :: {}", src_str, member_name),
+                                target_path: None,
+                                system_name: None,
+                                game_name: None,
+                                status: "error".to_string(),
+                                reason: Some(reason),
+                            });
+                            continue;
+                        }
+                    };
+
+                    let inner_cands =
+                        crate::scanner::inspect_zip_bytes(&inner_bytes, &member_fname);
+                    if inner_cands.is_empty() {
+                        unmatched_count += 1;
+                        items.push(IngestResultItem {
+                            file_name: member_fname,
+                            source_path: format!("{} :: {}", src_str, member_name),
+                            target_path: None,
+                            system_name: None,
+                            game_name: None,
+                            status: "unmatched".to_string(),
+                            reason: Some("Could not read nested ZIP archive".to_string()),
+                        });
+                        continue;
+                    }
+
+                    let mut inner_match = None;
+                    for inner_cand in &inner_cands {
+                        if let Some(i) = matched_count_helper(inner_cand) {
+                            inner_match = Some((
+                                i,
+                                inner_cand.size,
+                                inner_cand
+                                    .crc
+                                    .clone()
+                                    .or_else(|| inner_cand.headerless_crc.clone()),
+                            ));
+                            break;
+                        }
+                    }
+
+                    let Some((i, sz, crc)) = inner_match else {
+                        unmatched_count += 1;
+                        items.push(IngestResultItem {
+                            file_name: member_fname,
+                            source_path: format!("{} :: {}", src_str, member_name),
+                            target_path: None,
+                            system_name: None,
+                            game_name: None,
+                            status: "unmatched".to_string(),
+                            reason: Some("No matching hash in any imported DAT".to_string()),
+                        });
+                        continue;
+                    };
+
+                    (i, sz, crc, Some(inner_bytes))
+                } else {
+                    let Some(i) = matched_count_helper(cand) else {
+                        unmatched_count += 1;
+                        items.push(IngestResultItem {
+                            file_name: member_fname,
+                            source_path: format!("{} :: {}", src_str, member_name),
+                            target_path: None,
+                            system_name: None,
+                            game_name: None,
+                            status: "unmatched".to_string(),
+                            reason: Some("No matching hash in any imported DAT".to_string()),
+                        });
+                        continue;
+                    };
+                    (
+                        i,
+                        cand.size,
+                        cand.crc.clone().or_else(|| cand.headerless_crc.clone()),
+                        None,
+                    )
                 };
 
                 let (rom_id, sys_id, ref sys_name, ref game_name, _) = index_rows[idx];
@@ -1161,24 +1305,23 @@ pub fn ingest_dropped_paths(
                     continue;
                 }
 
-                let extract_res = (|| -> std::io::Result<()> {
-                    let mut entry = archive.by_name(member_name)?;
-                    let mut out_file = File::create(&target_path)?;
-                    std::io::copy(&mut entry, &mut out_file)?;
-                    Ok(())
-                })();
+                let extract_res = if let Some(bytes) = nested_bytes {
+                    fs::write(&target_path, &bytes)
+                } else {
+                    (|| -> std::io::Result<()> {
+                        let mut entry = archive.by_name(member_name)?;
+                        let mut out_file = File::create(&target_path)?;
+                        std::io::copy(&mut entry, &mut out_file)?;
+                        Ok(())
+                    })()
+                };
 
                 match extract_res {
                     Ok(()) => {
                         claimed.insert(target_key);
                         moved_count += 1;
                         let target_str = target_path.display().to_string();
-                        db_updates.push((
-                            rom_id,
-                            target_str.clone(),
-                            cand.size,
-                            cand.crc.clone().or_else(|| cand.headerless_crc.clone()),
-                        ));
+                        db_updates.push((rom_id, target_str.clone(), matched_size, matched_crc));
                         items.push(IngestResultItem {
                             file_name: member_fname,
                             source_path: format!("{} :: {}", src_str, member_name),

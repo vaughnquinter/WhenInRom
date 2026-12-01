@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { Download, Search, Copy, Check } from "lucide-react";
+import { Download, Search, Copy, Check, ExternalLink, CheckCircle2 } from "lucide-react";
 import { api, formatBytes } from "../api";
 import type { RomEntryView } from "../types";
 import { StatusBadge } from "./SystemDetail";
+import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { useVirtualRows } from "../hooks/useVirtualRows";
 
 const REGIONS = [
   "all",
@@ -13,13 +15,32 @@ const REGIONS = [
   "Other Regions",
 ];
 
-export function MissingTracker({ refreshKey }: { refreshKey: number }) {
+export function MissingTracker({
+  refreshKey,
+  onOpenSystem,
+  onNotify,
+}: {
+  refreshKey: number;
+  onOpenSystem?: (systemId: number) => void;
+  onNotify?: (message: string) => void;
+}) {
   const [roms, setRoms] = useState<RomEntryView[]>([]);
+  const [ctxMenu, setCtxMenu] = useState<{
+    x: number;
+    y: number;
+    rom: RomEntryView;
+  } | null>(null);
+  const { scrollRef, startIdx, endIdx, topPad, bottomPad } = useVirtualRows({
+    totalCount: roms.length,
+    rowHeight: 46,
+  });
+  const visibleRoms = roms.slice(startIdx, endIdx);
   const [search, setSearch] = useState("");
   const [region, setRegion] = useState("all");
   const [rowLimit, setRowLimit] = useState<number | null>(500);
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const hasFilters = search.trim().length > 0 || region !== "all";
 
   useEffect(() => {
     setRowLimit(500);
@@ -109,7 +130,7 @@ export function MissingTracker({ refreshKey }: { refreshKey: number }) {
         </div>
       </div>
 
-      <div className="flex-1 overflow-auto">
+      <div ref={scrollRef} className="flex-1 overflow-auto">
         <table className="w-full text-left border-collapse">
           <thead className="sticky top-0 bg-zinc-950/95 backdrop-blur border-b border-zinc-800 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 z-10">
             <tr>
@@ -130,14 +151,50 @@ export function MissingTracker({ refreshKey }: { refreshKey: number }) {
               </tr>
             ) : roms.length === 0 ? (
               <tr>
-                <td colSpan={6} className="py-12 text-center text-zinc-500">
-                  Nothing missing! Your collection is complete for the current filters.
+                <td colSpan={6} className="py-14 px-8 text-center">
+                  {hasFilters ? (
+                    <div className="inline-flex flex-col items-center gap-2.5">
+                      <Search className="w-6 h-6 text-zinc-600" />
+                      <p className="text-xs text-zinc-400">
+                        No missing ROMs match the current filters.
+                      </p>
+                      <button
+                        onClick={() => {
+                          setSearch("");
+                          setRegion("all");
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-300 transition-colors cursor-pointer"
+                      >
+                        Clear Filters
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="inline-flex flex-col items-center gap-2">
+                      <CheckCircle2 className="w-7 h-7 text-emerald-400" />
+                      <p className="text-sm font-medium text-zinc-200">
+                        Nothing Missing!
+                      </p>
+                      <p className="text-xs text-zinc-500">
+                        Every ROM in your tracked systems is verified.
+                      </p>
+                    </div>
+                  )}
                 </td>
               </tr>
             ) : (
-              roms.map((rom) => (
+              <>
+                {topPad > 0 && (
+                  <tr style={{ height: topPad }} aria-hidden="true">
+                    <td colSpan={6} />
+                  </tr>
+                )}
+                {visibleRoms.map((rom) => (
                 <tr
                   key={rom.id}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setCtxMenu({ x: e.clientX, y: e.clientY, rom });
+                  }}
                   className="hover:bg-zinc-900/50 transition-colors"
                 >
                   <td className="py-2.5 pl-8 pr-4">
@@ -172,7 +229,13 @@ export function MissingTracker({ refreshKey }: { refreshKey: number }) {
                     {rom.crc ? rom.crc.toUpperCase() : "—"}
                   </td>
                 </tr>
-              ))
+              ))}
+                {bottomPad > 0 && (
+                  <tr style={{ height: bottomPad }} aria-hidden="true">
+                    <td colSpan={6} />
+                  </tr>
+                )}
+              </>
             )}
           </tbody>
         </table>
@@ -194,6 +257,71 @@ export function MissingTracker({ refreshKey }: { refreshKey: number }) {
           </div>
         )}
       </div>
+
+      <ContextMenu
+        position={ctxMenu ? { x: ctxMenu.x, y: ctxMenu.y } : null}
+        onClose={() => setCtxMenu(null)}
+        items={
+          ctxMenu
+            ? ([
+                ...(onOpenSystem
+                  ? [
+                      {
+                        label: `Open ${ctxMenu.rom.systemName}`,
+                        icon: <ExternalLink className="w-3.5 h-3.5" />,
+                        onClick: () => onOpenSystem(ctxMenu.rom.systemId),
+                      },
+                    ]
+                  : []),
+                {
+                  label: "Copy Game Name",
+                  icon: <Copy className="w-3.5 h-3.5" />,
+                  dividerBefore: Boolean(onOpenSystem),
+                  onClick: () => {
+                    navigator.clipboard.writeText(ctxMenu.rom.gameName);
+                    onNotify?.("Copied game name to clipboard.");
+                  },
+                },
+                {
+                  label: "Copy ROM Filename",
+                  icon: <Copy className="w-3.5 h-3.5" />,
+                  onClick: () => {
+                    navigator.clipboard.writeText(ctxMenu.rom.romName);
+                    onNotify?.("Copied ROM filename to clipboard.");
+                  },
+                },
+                ...(ctxMenu.rom.crc
+                  ? [
+                      {
+                        label: "Copy CRC32",
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onClick: () => {
+                          navigator.clipboard.writeText(
+                            ctxMenu.rom.crc!.toUpperCase()
+                          );
+                          onNotify?.("Copied CRC32 to clipboard.");
+                        },
+                      },
+                    ]
+                  : []),
+                ...(ctxMenu.rom.sha1
+                  ? [
+                      {
+                        label: "Copy SHA1",
+                        icon: <Copy className="w-3.5 h-3.5" />,
+                        onClick: () => {
+                          navigator.clipboard.writeText(
+                            ctxMenu.rom.sha1!.toUpperCase()
+                          );
+                          onNotify?.("Copied SHA1 to clipboard.");
+                        },
+                      },
+                    ]
+                  : []),
+              ] satisfies ContextMenuItem[])
+            : []
+        }
+      />
     </div>
   );
 }

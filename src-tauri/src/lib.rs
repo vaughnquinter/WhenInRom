@@ -10,18 +10,46 @@ mod scanner;
 use catalog::{CatalogEntry, CatalogEntryView, DAT_CATALOG};
 use db::Database;
 use models::{
-    AppSettings, DiscoverResult, ExtraFileView, FileOpPreview, FileOpResult, IngestResult,
-    OrganizeOptions, ParsedDat, ParsedRomEntry, RomEntryView, ScanProgress, SystemSummary,
+    ActivityEntry, AppSettings, DiscoverResult, ExtraFileView, FileOpPreview, FileOpResult,
+    IngestResult, OrganizeOptions, ParsedDat, ParsedRomEntry, RomEntryView, ScanProgress,
+    SystemSummary,
 };
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WindowEvent};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WindowState {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    maximized: bool,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            x: 0,
+            y: 0,
+            width: 1340,
+            height: 860,
+            maximized: false,
+        }
+    }
+}
 
 pub struct AppState {
     pub db: Arc<Mutex<Database>>,
     pub dats_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub window_state: Arc<Mutex<WindowState>>,
+    pub window_state_has_pos: Arc<Mutex<bool>>,
+    pub cancel_flag: Arc<AtomicBool>,
 }
 
 fn resolve_portable_root() -> PathBuf {
@@ -400,9 +428,13 @@ fn delete_system(state: State<AppState>, system_id: i64) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn scan_system(
+fn cancel_active_operation(state: State<'_, AppState>) {
+    state.cancel_flag.store(true, Ordering::Relaxed);
+}
+
+async fn scan_system_inner(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: &AppState,
     system_id: i64,
 ) -> Result<SystemSummary, String> {
     let (system, mut dat_roms, settings, scan_cache) = {
@@ -447,6 +479,7 @@ async fn scan_system(
 
     let app_clone = app.clone();
     let sys_name = system.name.clone();
+    let cancel_flag = Arc::clone(&state.cancel_flag);
     let output = tauri::async_runtime::spawn_blocking(move || {
         scanner::run_scan(
             &app_clone,
@@ -456,6 +489,7 @@ async fn scan_system(
             &dat_roms,
             &settings,
             &scan_cache,
+            &cancel_flag,
         )
     })
     .await
@@ -464,9 +498,30 @@ async fn scan_system(
 
     let mut db = state.db.lock().map_err(|e| e.to_string())?;
     let _ = db.upsert_scan_cache(&output.new_cache_entries);
-    db.apply_scan_results(system_id, &now_iso_approx(), &output.updates, &output.extras)
+    let ts = now_iso_approx();
+    db.apply_scan_results(system_id, &ts, &output.updates, &output.extras)
         .map_err(|e| e.to_string())?;
-    db.get_system(system_id).map_err(|e| e.to_string())
+    let summary = db.get_system(system_id).map_err(|e| e.to_string())?;
+    let _ = db.log_activity(
+        &ts,
+        "scan",
+        &format!("Scanned {}", summary.name),
+        &format!(
+            "{} / {} verified, {} extras",
+            summary.have_count, summary.total_roms, summary.extra_count
+        ),
+    );
+    Ok(summary)
+}
+
+#[tauri::command]
+async fn scan_system(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    system_id: i64,
+) -> Result<SystemSummary, String> {
+    state.cancel_flag.store(false, Ordering::Relaxed);
+    scan_system_inner(app, &state, system_id).await
 }
 
 fn collect_candidate_rom_dirs(root: &Path) -> Vec<(String, PathBuf)> {
@@ -520,18 +575,17 @@ fn collect_candidate_rom_dirs(root: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-fn reconcile_alias_folders(db: &Database) {
-    let main_folder = match db.get_settings() {
-        Ok(s) if !s.main_rom_folder.trim().is_empty() => s.main_rom_folder,
-        _ => return,
-    };
-    let root = PathBuf::from(&main_folder);
-    if !root.exists() || !root.is_dir() {
-        return;
-    }
-
+fn scan_populated_alias_folders(main_folder: &str) -> std::collections::HashMap<String, PathBuf> {
     let mut populated_by_system: std::collections::HashMap<String, PathBuf> =
         std::collections::HashMap::new();
+    if main_folder.trim().is_empty() {
+        return populated_by_system;
+    }
+    let root = PathBuf::from(main_folder);
+    if !root.exists() || !root.is_dir() {
+        return populated_by_system;
+    }
+
     for (name, p) in collect_candidate_rom_dirs(&root) {
         let Some(cat) = catalog::match_folder_to_catalog(&name) else {
             continue;
@@ -546,20 +600,61 @@ fn reconcile_alias_folders(db: &Database) {
                 .or_insert(p);
         }
     }
+    populated_by_system
+}
 
+fn apply_populated_alias_folders(
+    db: &Database,
+    populated_by_system: &std::collections::HashMap<String, PathBuf>,
+) -> bool {
     if populated_by_system.is_empty() {
-        return;
+        return false;
     }
-
+    let mut changed = false;
     if let Ok(systems) = db.get_systems() {
         for sys in systems {
             if sys.rom_folder.is_none() || !sys.folder_has_files {
                 if let Some(better_path) = populated_by_system.get(&sys.name.to_lowercase()) {
-                    let _ = db.set_system_folder(sys.id, &better_path.display().to_string());
+                    if db
+                        .set_system_folder(sys.id, &better_path.display().to_string())
+                        .is_ok()
+                    {
+                        changed = true;
+                    }
                 }
             }
         }
     }
+    changed
+}
+
+fn reconcile_alias_folders(db: &Database) {
+    let main_folder = match db.get_settings() {
+        Ok(s) if !s.main_rom_folder.trim().is_empty() => s.main_rom_folder,
+        _ => return,
+    };
+    let populated = scan_populated_alias_folders(&main_folder);
+    apply_populated_alias_folders(db, &populated);
+}
+
+fn reconcile_alias_folders_unlocked(db_arc: &Arc<Mutex<Database>>) -> bool {
+    let main_folder = {
+        let Ok(db) = db_arc.lock() else {
+            return false;
+        };
+        match db.get_settings() {
+            Ok(s) if !s.main_rom_folder.trim().is_empty() => s.main_rom_folder,
+            _ => return false,
+        }
+    };
+    let populated = scan_populated_alias_folders(&main_folder);
+    if populated.is_empty() {
+        return false;
+    }
+    let Ok(db) = db_arc.lock() else {
+        return false;
+    };
+    apply_populated_alias_folders(&db, &populated)
 }
 
 #[tauri::command]
@@ -567,6 +662,7 @@ async fn scan_all_systems(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Vec<SystemSummary>, String> {
+    state.cancel_flag.store(false, Ordering::Relaxed);
     let systems = {
         let db = state.db.lock().map_err(|e| e.to_string())?;
         reconcile_alias_folders(&db);
@@ -575,8 +671,14 @@ async fn scan_all_systems(
 
     let mut scan_errors: Vec<String> = Vec::new();
     for sys in systems {
+        if state.cancel_flag.load(Ordering::Relaxed) {
+            return Err("Scan cancelled by user.".to_string());
+        }
         if sys.rom_folder.is_some() {
-            if let Err(e) = scan_system(app.clone(), state.clone(), sys.id).await {
+            if let Err(e) = scan_system_inner(app.clone(), &state, sys.id).await {
+                if state.cancel_flag.load(Ordering::Relaxed) {
+                    return Err("Scan cancelled by user.".to_string());
+                }
                 scan_errors.push(format!("{}: {}", sys.name, e));
             }
         }
@@ -628,6 +730,17 @@ fn reveal_in_explorer(path: String) -> Result<(), String> {
         .args(["/select,", clean_path])
         .spawn()
         .map_err(|e| format!("Failed to open Explorer: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
+    let dir = &state.data_dir;
+    let _ = std::fs::create_dir_all(dir);
+    Command::new("explorer.exe")
+        .arg(dir)
+        .spawn()
+        .map_err(|e| format!("Failed to open data folder: {}", e))?;
     Ok(())
 }
 
@@ -1077,7 +1190,14 @@ async fn apply_canonical_rename(
     let db = Arc::clone(&state.db);
     tauri::async_runtime::spawn_blocking(move || {
         let mut guard = db.lock().map_err(|e| e.to_string())?;
-        file_ops::apply_canonical_rename(&mut guard, system_id)
+        let res = file_ops::apply_canonical_rename(&mut guard, system_id)?;
+        let _ = guard.log_activity(
+            &now_iso_approx(),
+            "file_op",
+            "Canonical rename",
+            &format!("{} succeeded, {} skipped, {} failed", res.succeeded, res.skipped, res.failed),
+        );
+        Ok(res)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1105,7 +1225,14 @@ async fn apply_move_wrong_system(
     let db = Arc::clone(&state.db);
     tauri::async_runtime::spawn_blocking(move || {
         let mut guard = db.lock().map_err(|e| e.to_string())?;
-        file_ops::apply_move_wrong_system(&mut guard, system_id)
+        let res = file_ops::apply_move_wrong_system(&mut guard, system_id)?;
+        let _ = guard.log_activity(
+            &now_iso_approx(),
+            "file_op",
+            "Moved wrong-system ROMs",
+            &format!("{} succeeded, {} skipped, {} failed", res.succeeded, res.skipped, res.failed),
+        );
+        Ok(res)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1133,7 +1260,14 @@ async fn apply_move_duplicates(
     let db = Arc::clone(&state.db);
     tauri::async_runtime::spawn_blocking(move || {
         let mut guard = db.lock().map_err(|e| e.to_string())?;
-        file_ops::apply_move_duplicates(&mut guard, system_id)
+        let res = file_ops::apply_move_duplicates(&mut guard, system_id)?;
+        let _ = guard.log_activity(
+            &now_iso_approx(),
+            "file_op",
+            "Moved duplicate ROMs",
+            &format!("{} succeeded, {} skipped, {} failed", res.succeeded, res.skipped, res.failed),
+        );
+        Ok(res)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1161,7 +1295,14 @@ async fn apply_organize_collection(
     let db = Arc::clone(&state.db);
     tauri::async_runtime::spawn_blocking(move || {
         let mut guard = db.lock().map_err(|e| e.to_string())?;
-        file_ops::apply_organize_collection(&mut guard, &options)
+        let res = file_ops::apply_organize_collection(&mut guard, &options)?;
+        let _ = guard.log_activity(
+            &now_iso_approx(),
+            "file_op",
+            "Organized collection",
+            &format!("{} succeeded, {} skipped, {} failed", res.succeeded, res.skipped, res.failed),
+        );
+        Ok(res)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1173,9 +1314,66 @@ async fn ingest_dropped_paths(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<IngestResult, String> {
+    state.cancel_flag.store(false, Ordering::Relaxed);
+    let db = Arc::clone(&state.db);
+    let cancel_flag = Arc::clone(&state.cancel_flag);
+    let db_for_log = Arc::clone(&state.db);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        file_ops::ingest_dropped_paths(&app, &db, paths, &cancel_flag)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if let Ok(guard) = db_for_log.lock() {
+        let _ = guard.log_activity(
+            &now_iso_approx(),
+            "ingest",
+            "Ingested dropped ROMs",
+            &format!(
+                "{} moved, {} skipped, {} unmatched",
+                res.moved_count, res.skipped_count, res.unmatched_count
+            ),
+        );
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn get_activity_log(
+    state: State<'_, AppState>,
+    limit: Option<i64>,
+) -> Result<Vec<ActivityEntry>, String> {
     let db = Arc::clone(&state.db);
     tauri::async_runtime::spawn_blocking(move || {
-        file_ops::ingest_dropped_paths(&app, &db, paths)
+        let guard = db.lock().map_err(|e| e.to_string())?;
+        guard.get_activity_log(limit.unwrap_or(100)).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clear_activity_log(state: State<'_, AppState>) -> Result<(), String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| e.to_string())?;
+        guard.clear_activity_log().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn search_all_roms(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<i64>,
+) -> Result<Vec<RomEntryView>, String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| e.to_string())?;
+        guard
+            .search_all_roms(&query, limit.unwrap_or(30))
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1215,15 +1413,104 @@ pub fn run() {
             }
 
             eprintln!("[WhenInRom] Opening database at: {}", db_path.display());
-            let mut db = Database::open(&db_path).expect("failed to initialize database");
-            let _ = db.rewrite_portable_dat_paths(&dats_dir);
-            reconcile_alias_folders(&db);
+            let db = Database::open(&db_path).expect("failed to initialize database");
+            let db_arc = Arc::new(Mutex::new(db));
+
+            let window_state_path = data_dir.join("window-state.json");
+            let loaded_ws = std::fs::read_to_string(&window_state_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<WindowState>(&s).ok());
+            let has_saved_pos = loaded_ws.is_some();
+            let initial_ws = loaded_ws.unwrap_or_default();
+            let ws_arc = Arc::new(Mutex::new(initial_ws.clone()));
+            let ws_has_pos_arc = Arc::new(Mutex::new(has_saved_pos));
+
+            if let Some(win) = app.get_webview_window("main") {
+                if initial_ws.width >= 1000 && initial_ws.height >= 640 {
+                    let _ = win.set_size(PhysicalSize::new(initial_ws.width, initial_ws.height));
+                }
+                if has_saved_pos {
+                    let pos_visible = win
+                        .available_monitors()
+                        .map(|monitors| {
+                            monitors.iter().any(|m| {
+                                let mp = m.position();
+                                let ms = m.size();
+                                initial_ws.x >= mp.x - 100
+                                    && initial_ws.y >= mp.y - 50
+                                    && initial_ws.x < mp.x + ms.width as i32 - 100
+                                    && initial_ws.y < mp.y + ms.height as i32 - 50
+                            })
+                        })
+                        .unwrap_or(false);
+                    if pos_visible {
+                        let _ = win.set_position(PhysicalPosition::new(initial_ws.x, initial_ws.y));
+                    }
+                }
+                if initial_ws.maximized {
+                    let _ = win.maximize();
+                }
+            }
+
             app.manage(AppState {
-                db: Arc::new(Mutex::new(db)),
-                dats_dir,
+                db: Arc::clone(&db_arc),
+                dats_dir: dats_dir.clone(),
+                data_dir: data_dir.clone(),
+                window_state: ws_arc,
+                window_state_has_pos: ws_has_pos_arc,
+                cancel_flag: Arc::new(AtomicBool::new(false)),
             });
+
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Ok(mut guard) = db_arc.lock() {
+                    let _ = guard.rewrite_portable_dat_paths(&dats_dir);
+                }
+                let changed = reconcile_alias_folders_unlocked(&db_arc);
+                let _ = app_handle.emit("startup-sync-complete", changed);
+                eprintln!("[WhenInRom] Background startup sync complete (changed={}).", changed);
+            });
+
             eprintln!("[WhenInRom] Backend initialized.");
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            let state = window.state::<AppState>();
+            match event {
+                WindowEvent::Resized(size) => {
+                    let maximized = window.is_maximized().unwrap_or(false);
+                    if let Ok(mut ws) = state.window_state.lock() {
+                        ws.maximized = maximized;
+                        if !maximized && size.width >= 1000 && size.height >= 640 {
+                            ws.width = size.width;
+                            ws.height = size.height;
+                        }
+                    }
+                }
+                WindowEvent::Moved(pos) => {
+                    let maximized = window.is_maximized().unwrap_or(false);
+                    if !maximized {
+                        if let Ok(mut ws) = state.window_state.lock() {
+                            ws.x = pos.x;
+                            ws.y = pos.y;
+                        }
+                        if let Ok(mut has_pos) = state.window_state_has_pos.lock() {
+                            *has_pos = true;
+                        }
+                    }
+                }
+                WindowEvent::CloseRequested { .. } => {
+                    let maximized = window.is_maximized().unwrap_or(false);
+                    if let Ok(mut ws) = state.window_state.lock() {
+                        ws.maximized = maximized;
+                        let path = state.data_dir.join("window-state.json");
+                        if let Ok(json) = serde_json::to_string_pretty(&*ws) {
+                            let _ = std::fs::write(path, json);
+                        }
+                    }
+                }
+                _ => {}
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_systems,
@@ -1234,6 +1521,7 @@ pub fn run() {
             delete_system,
             scan_system,
             scan_all_systems,
+            cancel_active_operation,
             get_system_roms,
             get_all_missing_roms,
             get_extras,
@@ -1243,6 +1531,10 @@ pub fn run() {
             preload_dats,
             discover_main_rom_folder,
             reveal_in_explorer,
+            open_data_dir,
+            get_activity_log,
+            clear_activity_log,
+            search_all_roms,
             refresh_system_dat,
             refresh_all_dats,
             preview_canonical_rename,

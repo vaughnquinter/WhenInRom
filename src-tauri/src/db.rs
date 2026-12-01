@@ -1,5 +1,6 @@
 use crate::models::{
-    AppSettings, ExtraFileView, ParsedDat, RomEntryView, SystemSubcategory, SystemSummary,
+    ActivityEntry, AppSettings, ExtraFileView, ParsedDat, RomEntryView, SystemSubcategory,
+    SystemSummary,
 };
 use anyhow::Result;
 use rusqlite::{params, Connection};
@@ -100,7 +101,15 @@ impl Database {
                 PRIMARY KEY (file_path, archive_member)
             );
 
-            CREATE INDEX IF NOT EXISTS idx_scan_cache_path ON scan_cache(file_path);",
+            CREATE INDEX IF NOT EXISTS idx_scan_cache_path ON scan_cache(file_path);
+
+            CREATE TABLE IF NOT EXISTS activity_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT ''
+            );",
         )?;
 
         let _ = self
@@ -1462,6 +1471,96 @@ impl Database {
             )?;
         }
         Ok(())
+    }
+
+    pub fn log_activity(
+        &self,
+        timestamp: &str,
+        kind: &str,
+        summary: &str,
+        details: &str,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO activity_log (timestamp, kind, summary, details) VALUES (?1, ?2, ?3, ?4)",
+            params![timestamp, kind, summary, details],
+        )?;
+        self.conn.execute(
+            "DELETE FROM activity_log WHERE id NOT IN (SELECT id FROM activity_log ORDER BY id DESC LIMIT 500)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_activity_log(&self, limit: i64) -> Result<Vec<ActivityEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, timestamp, kind, summary, details FROM activity_log ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit], |row| {
+            Ok(ActivityEntry {
+                id: row.get(0)?,
+                timestamp: row.get(1)?,
+                kind: row.get(2)?,
+                summary: row.get(3)?,
+                details: row.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn clear_activity_log(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM activity_log", [])?;
+        Ok(())
+    }
+
+    pub fn search_all_roms(&self, query: &str, limit: i64) -> Result<Vec<RomEntryView>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{}%", trimmed);
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id, r.system_id, s.name, r.game_name, r.rom_name, r.region,
+                    r.size, r.crc, r.md5, r.sha1, r.serial, r.status,
+                    r.matched_file_path, r.matched_file_size, r.matched_crc
+             FROM dat_roms r
+             JOIN systems s ON s.id = r.system_id
+             WHERE r.game_name LIKE ?1 OR r.rom_name LIKE ?1 OR r.crc LIKE ?1
+             ORDER BY (CASE WHEN r.status = 'have' THEN 0 ELSE 1 END), s.name ASC, r.game_name ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![pattern, limit], |row| {
+            let raw_game_name: String = row.get(3)?;
+            let rom_name: String = row.get(4)?;
+            let classification = crate::classify::classify_rom(&raw_game_name, &rom_name);
+            let game_name = crate::classify::effective_game_name(&raw_game_name, &rom_name);
+            Ok(RomEntryView {
+                id: row.get(0)?,
+                system_id: row.get(1)?,
+                system_name: row.get(2)?,
+                game_name,
+                rom_name,
+                region: row.get(5)?,
+                size: row.get(6)?,
+                crc: row.get(7)?,
+                md5: row.get(8)?,
+                sha1: row.get(9)?,
+                serial: row.get(10)?,
+                status: row.get(11)?,
+                classification,
+                matched_file_path: row.get(12)?,
+                matched_file_size: row.get(13)?,
+                matched_crc: row.get(14)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 }
 
