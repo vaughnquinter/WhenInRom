@@ -60,6 +60,9 @@ export function SettingsView({
     oneG1rRegionOrder: "USA,World,Europe,Japan,Other",
   });
   const [saved, setSaved] = useState(false);
+  const [activeSection, setActiveSection] = useState<
+    "dats" | "organizer" | "general" | "integrations"
+  >("dats");
 
   useEffect(() => {
     api.getSettings().then(setSettings);
@@ -100,17 +103,44 @@ export function SettingsView({
   const hasMainFolder = settings.mainRomFolder.trim().length > 0;
 
   return (
-    <div className="p-8 max-w-2xl mx-auto space-y-6">
-      <div>
-        <h2 className="text-xl font-semibold tracking-tight text-zinc-100">
-          Settings & Tools
-        </h2>
-        <p className="text-xs text-zinc-400 mt-1">
-          Configure archive helpers and optional RetroAchievements integration
-        </p>
+    <div className="p-6 lg:p-8 max-w-3xl mx-auto space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-semibold tracking-tight text-zinc-100">
+            Settings & Tools
+          </h2>
+          <p className="text-xs text-zinc-400 mt-1">
+            Manage DATs, organize folders, configure 1G1R &amp; archive helpers
+          </p>
+        </div>
+
+        <div className="flex items-center rounded-xl bg-surface-elevated border border-border-subtle p-1 text-xs">
+          {(
+            [
+              { id: "dats", label: "DATs" },
+              { id: "organizer", label: "Organizer" },
+              { id: "general", label: "1G1R & Paths" },
+              { id: "integrations", label: "Integrations" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveSection(tab.id)}
+              className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
+                activeSection === tab.id
+                  ? "bg-zinc-800 text-zinc-100"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      <div className="rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6 space-y-4">
+      {activeSection === "dats" && (
+      <div className="rounded-xl border border-border-subtle bg-surface-card/70 p-6 space-y-4">
         <div>
           <h3 className="text-sm font-semibold text-zinc-200">
             DAT Setup &amp; Management
@@ -204,8 +234,10 @@ export function SettingsView({
           </button>
         </div>
       </div>
+      )}
 
-      <div className="rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6 space-y-5">
+      {activeSection === "organizer" && (
+      <div className="rounded-xl border border-border-subtle bg-surface-card/70 p-6 space-y-5">
         <div>
           <h3 className="text-sm font-semibold text-zinc-200">
             ROM Collection Organizer
@@ -367,9 +399,12 @@ export function SettingsView({
           </button>
         </div>
       </div>
+      )}
 
       <form onSubmit={handleSave} className="space-y-6">
-        <div className="rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6 space-y-4">
+        {activeSection === "general" && (
+        <>
+        <div className="rounded-xl border border-border-subtle bg-surface-card/70 p-6 space-y-4">
           <div className="flex items-center justify-between">
             <div>
               <h3 className="text-sm font-semibold text-zinc-200">
@@ -432,7 +467,7 @@ export function SettingsView({
           </div>
         </div>
 
-        <div className="rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6 space-y-4">
+        <div className="rounded-xl border border-border-subtle bg-surface-card/70 p-6 space-y-4">
           <h3 className="text-sm font-semibold text-zinc-200">
             Archive & Disc Tools
           </h3>
@@ -469,8 +504,11 @@ export function SettingsView({
             />
           </div>
         </div>
+        </>
+        )}
 
-        <div className="rounded-2xl border border-zinc-800/80 bg-zinc-900/40 p-6 space-y-4">
+        {activeSection === "integrations" && (
+        <div className="rounded-xl border border-border-subtle bg-surface-card/70 p-6 space-y-4">
           <div className="flex items-center justify-between">
             <h3 className="text-sm font-semibold text-zinc-200">
               RetroAchievements (Upcoming)
@@ -512,8 +550,9 @@ export function SettingsView({
             </div>
           </div>
         </div>
+        )}
 
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center justify-between gap-3 pt-2">
           <button
             type="button"
             onClick={() => api.openDataDir()}

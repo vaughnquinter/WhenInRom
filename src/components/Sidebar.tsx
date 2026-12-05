@@ -1,27 +1,25 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   LayoutDashboard,
   ListTodo,
   FileWarning,
   Settings,
-  RefreshCw,
   HardDrive,
-  Gamepad2,
   ChevronRight,
   ChevronDown,
   Globe,
-  FolderSearch,
-  Eye,
-  EyeOff,
   Tag,
   Folder,
   FolderOpen,
-  Layers,
   History,
-  Search,
 } from "lucide-react";
 import { formatPercent, getPercentColorClass } from "../api";
 import type { SystemSummary } from "../types";
+
+const SIDEBAR_WIDTH_STORAGE_KEY = "wheninrom.sidebar.width";
+const DEFAULT_SIDEBAR_WIDTH = 272;
+const MIN_SIDEBAR_WIDTH = 220;
+const MAX_SIDEBAR_WIDTH = 520;
 
 function splitSystemName(name: string): {
   manufacturer: string;
@@ -61,15 +59,8 @@ interface SidebarProps {
   extraCounts: Record<string, number>;
   activeTab: NavTab;
   showEmptyFolders: boolean;
-  oneG1rEnabled: boolean;
-  onToggleShowEmpty: () => void;
-  onToggleOneG1r: () => void;
   onSelectTab: (tab: NavTab) => void;
-  onPickMainFolder: () => void;
-  onScanAll: () => void;
   onOpenActivity: () => void;
-  onOpenQuickJump: () => void;
-  isScanning: boolean;
 }
 
 export function Sidebar({
@@ -77,15 +68,8 @@ export function Sidebar({
   extraCounts,
   activeTab,
   showEmptyFolders,
-  oneG1rEnabled,
-  onToggleShowEmpty,
-  onToggleOneG1r,
   onSelectTab,
-  onPickMainFolder,
-  onScanAll,
   onOpenActivity,
-  onOpenQuickJump,
-  isScanning,
 }: SidebarProps) {
   const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>(() => {
     try {
@@ -104,14 +88,88 @@ export function Sidebar({
     }
   });
   const [extrasExpanded, setExtrasExpanded] = useState<boolean | null>(null);
+  const [width, setWidth] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+      if (raw !== null) {
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) {
+          return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, parsed));
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return DEFAULT_SIDEBAR_WIDTH;
+  });
+  const [isResizing, setIsResizing] = useState(false);
+  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+  const widthRef = useRef(width);
+  widthRef.current = width;
+
+  useEffect(() => {
+    if (!isResizing) return;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!dragRef.current) return;
+      const next = Math.min(
+        MAX_SIDEBAR_WIDTH,
+        Math.max(
+          MIN_SIDEBAR_WIDTH,
+          dragRef.current.startWidth + (e.clientX - dragRef.current.startX)
+        )
+      );
+      setWidth(next);
+    };
+
+    const handleMouseUp = () => {
+      setIsResizing(false);
+      dragRef.current = null;
+      try {
+        localStorage.setItem(
+          SIDEBAR_WIDTH_STORAGE_KEY,
+          String(widthRef.current)
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    };
+  }, [isResizing]);
+
+  const handleResizeStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    dragRef.current = { startX: e.clientX, startWidth: width };
+    setIsResizing(true);
+  };
+
+  const handleResizeReset = () => {
+    setWidth(DEFAULT_SIDEBAR_WIDTH);
+    try {
+      localStorage.setItem(
+        SIDEBAR_WIDTH_STORAGE_KEY,
+        String(DEFAULT_SIDEBAR_WIDTH)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   const visibleSystems = showEmptyFolders
     ? systems
     : systems.filter(
         (s) => !s.romFolder || s.folderHasFiles || s.haveCount > 0
       );
-
-  const hiddenEmptyCount = systems.length - visibleSystems.length;
 
   const totalMissing = visibleSystems.reduce(
     (acc, s) => acc + s.missingCount + s.badHashCount,
@@ -188,54 +246,10 @@ export function Sidebar({
   })();
 
   return (
-    <aside className="w-72 shrink-0 border-r border-zinc-800/80 bg-zinc-950/90 flex flex-col h-full select-none">
-      {/* Brand Header */}
-      <div className="px-5 py-5 border-b border-zinc-800/80 flex items-center gap-3">
-        <div className="w-9 h-9 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
-          <Gamepad2 className="w-5 h-5" />
-        </div>
-        <div>
-          <h1 className="text-sm font-semibold tracking-tight text-zinc-100">
-            WhenInRom
-          </h1>
-          <p className="text-xs text-zinc-500">ROM Scanner & Tracker</p>
-        </div>
-      </div>
-
-      {/* Primary Actions */}
-      <div className="p-3 space-y-2 border-b border-zinc-800/60">
-        <button
-          onClick={onPickMainFolder}
-          disabled={isScanning}
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium transition-colors cursor-pointer"
-        >
-          <FolderSearch className="w-3.5 h-3.5" />
-          Set Main ROMs Folder
-        </button>
-        <button
-          onClick={onScanAll}
-          disabled={isScanning || systems.every((s) => !s.romFolder)}
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 disabled:pointer-events-none text-zinc-100 text-xs font-medium transition-colors cursor-pointer"
-        >
-          <RefreshCw
-            className={`w-3.5 h-3.5 ${isScanning ? "animate-spin" : ""}`}
-          />
-          Scan All Systems
-        </button>
-        <button
-          onClick={onOpenQuickJump}
-          className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-200 text-xs transition-colors cursor-pointer"
-        >
-          <span className="flex items-center gap-1.5">
-            <Search className="w-3.5 h-3.5" />
-            Quick Jump...
-          </span>
-          <kbd className="px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-[10px] text-zinc-500">
-            Ctrl+K
-          </kbd>
-        </button>
-      </div>
-
+    <aside
+      style={{ width: `${width}px` }}
+      className="relative shrink-0 border-r border-border-subtle bg-surface-elevated/60 flex flex-col h-full select-none"
+    >
       {/* Navigation */}
       <div className="flex-1 overflow-y-auto px-3 py-3 space-y-6">
         <div className="space-y-1">
@@ -337,51 +351,13 @@ export function Sidebar({
             <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 truncate">
               Systems ({visibleSystems.length})
             </span>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                onClick={onToggleOneG1r}
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
-                  oneG1rEnabled
-                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                    : "bg-zinc-900 text-zinc-500 hover:text-zinc-300"
-                }`}
-                title={
-                  oneG1rEnabled
-                    ? "1G1R Mode active (One Game, One ROM)"
-                    : "Enable 1G1R Mode (hide regional duplicates & clones)"
-                }
-              >
-                <Layers className="w-3 h-3" />
-                1G1R
-              </button>
-              <button
-                onClick={onToggleShowEmpty}
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
-                  showEmptyFolders
-                    ? "bg-indigo-500/15 text-indigo-300"
-                    : "bg-zinc-900 text-zinc-500 hover:text-zinc-300"
-                }`}
-                title={
-                  showEmptyFolders
-                    ? "Showing all systems (including empty folders)"
-                    : `Hiding ${hiddenEmptyCount} empty folder(s)`
-                }
-              >
-                {showEmptyFolders ? (
-                  <Eye className="w-3 h-3" />
-                ) : (
-                  <EyeOff className="w-3 h-3" />
-                )}
-                {showEmptyFolders ? "All" : "Non-empty"}
-              </button>
-            </div>
           </div>
 
           {visibleSystems.length === 0 ? (
             <div className="px-2.5 py-3 text-xs text-zinc-600">
               {systems.length === 0
                 ? "No DATs imported yet."
-                : "All linked folders are empty. Toggle 'All' above to show them."}
+                : "All linked folders are empty. Toggle 'All' in Overview to show them."}
             </div>
           ) : (
             <div className="space-y-1.5">
@@ -598,6 +574,18 @@ export function Sidebar({
           label="Settings & Tools"
         />
       </div>
+
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        title="Drag to resize sidebar (double-click to reset)"
+        onMouseDown={handleResizeStart}
+        onDoubleClick={handleResizeReset}
+        className={`absolute top-0 right-0 bottom-0 w-1.5 -mr-0.5 cursor-col-resize z-20 transition-colors ${
+          isResizing ? "bg-indigo-500/70" : "hover:bg-indigo-500/40"
+        }`}
+      />
     </aside>
   );
 }

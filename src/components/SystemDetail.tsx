@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   XCircle,
@@ -12,6 +12,8 @@ import {
   ExternalLink,
   FileUp,
   FilePenLine,
+  ChevronDown,
+  Wrench,
 } from "lucide-react";
 import { api, formatBytes, formatPercent, getPercentColorClass } from "../api";
 import type { RomEntryView, SystemSummary } from "../types";
@@ -83,6 +85,19 @@ export function SystemDetail({
   const [rowLimit, setRowLimit] = useState<number | null>(500);
   const [loading, setLoading] = useState<boolean>(false);
   const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [toolsOpen, setToolsOpen] = useState<boolean>(false);
+  const toolsRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!toolsOpen) return;
+    const handleClick = (e: MouseEvent) => {
+      if (toolsRef.current && !toolsRef.current.contains(e.target as Node)) {
+        setToolsOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handleClick);
+    return () => window.removeEventListener("mousedown", handleClick);
+  }, [toolsOpen]);
 
   const hasNonStatusFilters =
     search.trim().length > 0 ||
@@ -177,7 +192,7 @@ export function SystemDetail({
   return (
     <div className="h-full flex flex-col">
       {/* System Header */}
-      <div className="px-8 py-6 border-b border-zinc-800/80 bg-zinc-950/60 space-y-4">
+      <div className="px-6 lg:px-8 py-5 border-b border-border-subtle bg-surface-elevated/40 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <h2 className="text-xl font-semibold tracking-tight text-zinc-100 truncate">
@@ -192,7 +207,7 @@ export function SystemDetail({
           <div className="flex flex-wrap items-center gap-2">
             <button
               onClick={() => onLinkFolder(system.id)}
-              className="px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 flex items-center gap-2 transition-colors cursor-pointer max-w-xs"
+              className="px-3 py-2 rounded-lg bg-surface-elevated hover:bg-zinc-800 border border-border-subtle text-xs font-medium text-zinc-200 flex items-center gap-2 transition-colors cursor-pointer max-w-xs"
               title={system.romFolder ?? "Select ROM folder"}
             >
               <FolderOpen className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
@@ -212,46 +227,70 @@ export function SystemDetail({
               Scan Now
             </button>
 
-            <button
-              onClick={() => onRefreshDat(system.id)}
-              disabled={isScanning}
-              className="px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-40 disabled:pointer-events-none text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Download latest DAT from libretro-database and re-scan"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${isScanning ? "animate-spin" : ""}`}
-              />
-              Refresh DAT
-            </button>
+            <div className="relative" ref={toolsRef}>
+              <button
+                type="button"
+                onClick={() => setToolsOpen((v) => !v)}
+                className="px-3 py-2 rounded-lg bg-surface-elevated hover:bg-zinc-800 border border-border-subtle text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Wrench className="w-3.5 h-3.5 text-zinc-400" />
+                Tools
+                <ChevronDown className="w-3.5 h-3.5 text-zinc-500" />
+              </button>
 
-            <button
-              onClick={() => onReplaceDat(system.id)}
-              disabled={isScanning}
-              className="px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-40 disabled:pointer-events-none text-xs font-medium text-zinc-300 flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Replace this system's DAT with a local .dat / .xml file"
-            >
-              <FileUp className="w-3.5 h-3.5" />
-              Replace DAT
-            </button>
-
-            <button
-              onClick={() => onRenameMatched(system.id)}
-              disabled={isScanning || system.haveCount === 0}
-              className="px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 disabled:opacity-40 disabled:pointer-events-none text-xs font-medium text-zinc-300 flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Rename matched ROM files to canonical DAT names"
-            >
-              <FilePenLine className="w-3.5 h-3.5" />
-              Rename Matched
-            </button>
-
-            <button
-              onClick={handleExportMissing}
-              className="px-3 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-300 flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Export missing ROMs list"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Export Missing
-            </button>
+              {toolsOpen && (
+                <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-zinc-900 border border-border-strong shadow-xl py-1.5 z-30 text-xs">
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={() => {
+                      setToolsOpen(false);
+                      onRefreshDat(system.id);
+                    }}
+                    className="w-full px-3 py-2 text-left text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-zinc-400" />
+                    Refresh DAT
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isScanning}
+                    onClick={() => {
+                      setToolsOpen(false);
+                      onReplaceDat(system.id);
+                    }}
+                    className="w-full px-3 py-2 text-left text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <FileUp className="w-3.5 h-3.5 text-zinc-400" />
+                    Replace DAT...
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isScanning || system.haveCount === 0}
+                    onClick={() => {
+                      setToolsOpen(false);
+                      onRenameMatched(system.id);
+                    }}
+                    className="w-full px-3 py-2 text-left text-zinc-200 hover:bg-zinc-800 disabled:opacity-40 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <FilePenLine className="w-3.5 h-3.5 text-zinc-400" />
+                    Rename Matched
+                  </button>
+                  <div className="my-1 border-t border-border-subtle" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsOpen(false);
+                      handleExportMissing();
+                    }}
+                    className="w-full px-3 py-2 text-left text-zinc-200 hover:bg-zinc-800 flex items-center gap-2.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-zinc-400" />
+                    Export Missing
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 

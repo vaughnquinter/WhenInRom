@@ -1,15 +1,20 @@
+param(
+    [string]$OutDir = "E:\WhenInRom"
+)
+
 $ErrorActionPreference = "Stop"
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin;" + $env:PATH
 
 npx tauri build --no-bundle
 
 $releaseDir = Join-Path $PSScriptRoot "src-tauri\target\release"
-$exeSrc = Join-Path $releaseDir "romulation.exe"
+$exeSrc = Join-Path $releaseDir "wheninrom.exe"
 if (-not (Test-Path $exeSrc)) {
     throw "Expected release executable not found: $exeSrc"
 }
 
-Copy-Item $exeSrc (Join-Path $PSScriptRoot "Romulation.exe") -Force
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+Copy-Item $exeSrc (Join-Path $OutDir "wheninrom.exe") -Force
 
 $loaderSrc = Join-Path $releaseDir "WebView2Loader.dll"
 if (-not (Test-Path $loaderSrc)) {
@@ -22,7 +27,7 @@ if (-not (Test-Path $loaderSrc)) {
 }
 
 if (Test-Path $loaderSrc) {
-    Copy-Item $loaderSrc (Join-Path $PSScriptRoot "WebView2Loader.dll") -Force
+    Copy-Item $loaderSrc (Join-Path $OutDir "WebView2Loader.dll") -Force
 }
 
-Write-Host "Portable build ready in $PSScriptRoot\Romulation.exe"
+Write-Host "Portable build ready in $(Join-Path $OutDir 'wheninrom.exe')"

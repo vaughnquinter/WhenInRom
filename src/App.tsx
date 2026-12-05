@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Loader2, AlertCircle, X } from "lucide-react";
+import { AlertCircle, X } from "lucide-react";
 import { api } from "./api";
 import type {
   DiscoverResult,
@@ -706,6 +706,10 @@ export function App() {
           setIngestResult(null);
           setShowIngestDetails(false);
         }}
+        isScanning={isScanning}
+        scanProgress={progress}
+        onCancelScan={handleCancelOperation}
+        onOpenQuickJump={() => setQuickJumpOpen(true)}
       />
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <Sidebar
@@ -713,15 +717,8 @@ export function App() {
         extraCounts={extraCounts}
         activeTab={activeTab}
         showEmptyFolders={showEmptyFolders}
-        oneG1rEnabled={oneG1rEnabled}
-        onToggleShowEmpty={() => handleToggleShowEmpty()}
-        onToggleOneG1r={() => handleToggleOneG1r()}
         onSelectTab={setActiveTab}
-        onPickMainFolder={handlePickMainFolder}
-        onScanAll={handleScanAll}
         onOpenActivity={() => setActivityOpen(true)}
-        onOpenQuickJump={() => setQuickJumpOpen(true)}
-        isScanning={isScanning}
       />
 
       <main className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
@@ -741,34 +738,6 @@ export function App() {
           </div>
         )}
 
-        {/* Live Scan Progress Bar */}
-        {isScanning && progress && (
-          <div className="px-6 py-2.5 bg-indigo-950/60 border-b border-indigo-800/50 text-xs flex items-center justify-between gap-4">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Loader2 className="w-3.5 h-3.5 text-indigo-400 animate-spin shrink-0" />
-              <span className="font-medium text-indigo-200 shrink-0">
-                {progress.systemName}
-              </span>
-              <span className="text-indigo-300/80 truncate">
-                ({progress.phase}) · {progress.currentFile}
-              </span>
-            </div>
-            <div className="flex items-center gap-3 shrink-0">
-              {progress.total > 0 && (
-                <span className="tabular-nums text-indigo-300 font-medium">
-                  {progress.current} / {progress.total}
-                </span>
-              )}
-              <button
-                onClick={handleCancelOperation}
-                className="px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 font-medium transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Content Area */}
         <div className="flex-1 overflow-y-auto">
           <ErrorBoundary onReset={() => setActiveTab({ kind: "overview" })}>
@@ -777,8 +746,12 @@ export function App() {
               systems={systems}
               isLoading={systemsLoading}
               showEmptyFolders={showEmptyFolders}
+              oneG1rEnabled={oneG1rEnabled}
               isScanning={isScanning}
+              onToggleShowEmpty={() => handleToggleShowEmpty()}
+              onToggleOneG1r={() => handleToggleOneG1r()}
               onPickMainFolder={handlePickMainFolder}
+              onScanAll={handleScanAll}
               onOpenSettings={() => setActiveTab({ kind: "settings" })}
               onLoadSample={handleLoadSample}
               onLinkFolder={handleLinkFolder}
