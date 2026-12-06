@@ -1,10 +1,7 @@
-import { CheckCircle2, AlertCircle, Info, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
+import type { ToastItem } from "../../state/useToasts";
 
-export interface ToastItem {
-  id: number;
-  message: string;
-  tone: "success" | "info" | "error";
-}
+export type { ToastItem };
 
 interface ToastContainerProps {
   toasts: ToastItem[];
@@ -25,11 +22,7 @@ export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
               : "bg-emerald-950/95 border-emerald-800/80 text-emerald-100";
 
         const Icon =
-          toast.tone === "error"
-            ? AlertCircle
-            : toast.tone === "info"
-              ? Info
-              : CheckCircle2;
+          toast.tone === "error" ? AlertCircle : toast.tone === "info" ? Info : CheckCircle2;
 
         const iconColor =
           toast.tone === "error"

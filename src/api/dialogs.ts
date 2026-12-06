@@ -49,9 +49,7 @@ export async function pickSingleDatFile(): Promise<string | null> {
   return selected;
 }
 
-export async function pickFolder(
-  title = "Select ROM Folder"
-): Promise<string | null> {
+export async function pickFolder(title = "Select ROM Folder"): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   const selected = await open({
     directory: true,

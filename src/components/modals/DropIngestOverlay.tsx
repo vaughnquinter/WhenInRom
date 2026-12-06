@@ -7,7 +7,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import type { IngestResult } from "../types";
+import type { IngestResult } from "../../types";
 
 interface DropIngestOverlayProps {
   isDragging: boolean;
@@ -32,13 +32,10 @@ export function DropIngestOverlay({
             <UploadCloud className="w-8 h-8" />
           </div>
           <div className="space-y-1.5">
-            <h3 className="text-lg font-semibold text-zinc-100">
-              Drop ROM Files or Folders
-            </h3>
+            <h3 className="text-lg font-semibold text-zinc-100">Drop ROM Files or Folders</h3>
             <p className="text-xs text-zinc-300 leading-relaxed">
-              WhenInRom will hash, identify, and move matching ROMs into their
-              linked system folders automatically. Unmatched files are left
-              untouched.
+              WhenInRom will hash, identify, and move matching ROMs into their linked system folders
+              automatically. Unmatched files are left untouched.
             </p>
           </div>
         </div>
@@ -53,9 +50,7 @@ export function DropIngestOverlay({
       <div className="w-full max-w-2xl max-h-[82vh] rounded-2xl border border-zinc-800 bg-zinc-950 flex flex-col shadow-2xl">
         <div className="px-6 py-4 border-b border-zinc-800 flex items-center justify-between gap-4">
           <div>
-            <h3 className="text-base font-semibold text-zinc-100">
-              Drop &amp; Sort Complete
-            </h3>
+            <h3 className="text-base font-semibold text-zinc-100">Drop &amp; Sort Complete</h3>
             <p className="text-xs text-zinc-400 mt-0.5">
               Processed {result.totalFiles.toLocaleString()} candidate file
               {result.totalFiles === 1 ? "" : "s"}
@@ -128,15 +123,11 @@ export function DropIngestOverlay({
                     {item.systemName && (
                       <>
                         <ArrowRight className="w-3 h-3 shrink-0 text-zinc-600" />
-                        <span className="truncate text-indigo-300">
-                          {item.systemName}
-                        </span>
+                        <span className="truncate text-indigo-300">{item.systemName}</span>
                       </>
                     )}
                     {item.reason && (
-                      <span className="text-zinc-500 truncate ml-auto">
-                        {item.reason}
-                      </span>
+                      <span className="text-zinc-500 truncate ml-auto">{item.reason}</span>
                     )}
                   </div>
                 </div>

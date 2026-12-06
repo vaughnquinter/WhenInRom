@@ -1,85 +1,60 @@
-import { useEffect, useState } from "react";
-import { Search, ExternalLink, FolderInput, Archive, Copy, CheckCircle2 } from "lucide-react";
-import { api, formatBytes } from "../api";
-import type { ExtraFileView } from "../types";
-import { ClassificationBadge } from "./SystemDetail";
-import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
-import { useVirtualRows } from "../hooks/useVirtualRows";
-
-const EXTRA_FILTERS = [
-  { key: "all", label: "All" },
-  { key: "wrong_system", label: "Wrong System" },
-  { key: "duplicate", label: "Duplicates" },
-  { key: "hack", label: "Hacks & Trans" },
-  { key: "disc_compressed", label: "Compressed Discs" },
-  { key: "homebrew", label: "Homebrew" },
-  { key: "bios", label: "BIOS" },
-  { key: "prototype", label: "Prototypes" },
-  { key: "unidentified", label: "Unidentified" },
-];
+import { useMemo, useState } from "react";
+import { Archive, CheckCircle2, Copy, ExternalLink, FolderInput, Search } from "lucide-react";
+import {
+  EXTRA_FILTER_OPTIONS,
+  countExtrasByClassification,
+  filterExtras,
+} from "../../domain/extras";
+import { formatBytes } from "../../domain/formatters";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+import { useVirtualRows } from "../../hooks/useVirtualRows";
+import { useAppContext } from "../../state/context";
+import type { ExtraFileView } from "../../types";
+import { ClassificationBadge } from "../common/Badges";
+import { ContextMenu, type ContextMenuItem } from "../common/ContextMenu";
 
 const PAGE_SIZE = 250;
 
-interface ExtrasViewProps {
-  extras: ExtraFileView[];
-  loading: boolean;
-  error: string | null;
-  activeCategory: string;
-  isScanning?: boolean;
-  onSelectCategory: (category: string) => void;
-  onMoveWrongSystem: () => void;
-  onMoveDuplicates: () => void;
-  onNotify?: (message: string) => void;
-}
+export function ExtrasView({ activeCategory }: { activeCategory: string }) {
+  const {
+    extras,
+    extrasLoading,
+    extrasError,
+    isScanning,
+    setActiveTab,
+    openMoveWrongSystemModal,
+    openMoveDuplicatesModal,
+    handleRevealInExplorer,
+    handleCopyText,
+  } = useAppContext();
 
-export function ExtrasView({
-  extras,
-  loading,
-  error,
-  activeCategory,
-  isScanning = false,
-  onSelectCategory,
-  onMoveWrongSystem,
-  onMoveDuplicates,
-  onNotify,
-}: ExtrasViewProps) {
   const [search, setSearch] = useState("");
-  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const debouncedSearch = useDebouncedValue(search, 200);
+  const filterResetKey = `${activeCategory}|${debouncedSearch}|${extras.length}`;
+
+  const [pagination, setPagination] = useState<{
+    resetKey: string;
+    count: number;
+  }>({ resetKey: "", count: PAGE_SIZE });
+  const visibleCount = pagination.resetKey === filterResetKey ? pagination.count : PAGE_SIZE;
+
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
     extra: ExtraFileView;
   } | null>(null);
 
-  useEffect(() => {
-    setVisibleCount(PAGE_SIZE);
-  }, [activeCategory, search, extras]);
-
-  const counts = extras.reduce<Record<string, number>>((acc, ex) => {
-    acc[ex.classification] = (acc[ex.classification] ?? 0) + 1;
-    return acc;
-  }, {});
-
-  const filtered = extras.filter((ex) => {
-    if (activeCategory !== "all" && ex.classification !== activeCategory) {
-      return false;
-    }
-    if (search.trim()) {
-      const q = search.toLowerCase();
-      return (
-        ex.fileName.toLowerCase().includes(q) ||
-        ex.systemName.toLowerCase().includes(q) ||
-        (ex.matchedGameName ?? "").toLowerCase().includes(q) ||
-        (ex.matchedSystemName ?? "").toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
+  const counts = useMemo(() => countExtrasByClassification(extras), [extras]);
+  const filtered = useMemo(
+    () => filterExtras(extras, activeCategory, debouncedSearch),
+    [extras, activeCategory, debouncedSearch]
+  );
 
   const visibleRows = filtered.slice(0, visibleCount);
   const { scrollRef, startIdx, endIdx, topPad, bottomPad } = useVirtualRows({
     totalCount: visibleRows.length,
     rowHeight: 50,
+    resetKey: filterResetKey,
   });
   const virtualizedRows = visibleRows.slice(startIdx, endIdx);
   const hasFilters = search.trim().length > 0 || activeCategory !== "all";
@@ -93,15 +68,15 @@ export function ExtrasView({
               Extra / Unmatched Files
             </h2>
             <p className="text-xs text-zinc-400 mt-0.5">
-              Automatically classified by cross-system hash lookup, duplicate
-              detection, and filename heuristics
+              Automatically classified by cross-system hash lookup, duplicate detection, and
+              filename heuristics
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {(counts["wrong_system"] ?? 0) > 0 && (
               <button
-                onClick={onMoveWrongSystem}
+                onClick={() => void openMoveWrongSystemModal()}
                 disabled={isScanning}
                 className="px-3 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 disabled:opacity-40 text-xs font-medium text-orange-300 flex items-center gap-1.5 transition-colors cursor-pointer"
                 title="Move wrong-system ROMs into their matching system folders"
@@ -112,7 +87,7 @@ export function ExtrasView({
             )}
             {(counts["duplicate"] ?? 0) > 0 && (
               <button
-                onClick={onMoveDuplicates}
+                onClick={() => void openMoveDuplicatesModal()}
                 disabled={isScanning}
                 className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 disabled:opacity-40 text-xs font-medium text-amber-300 flex items-center gap-1.5 transition-colors cursor-pointer"
                 title="Move duplicate files into each system's _duplicates folder"
@@ -135,15 +110,14 @@ export function ExtrasView({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {EXTRA_FILTERS.map((f) => {
-            const count =
-              f.key === "all" ? extras.length : (counts[f.key] ?? 0);
+          {EXTRA_FILTER_OPTIONS.map((f) => {
+            const count = f.key === "all" ? extras.length : (counts[f.key] ?? 0);
             if (f.key !== "all" && count === 0) return null;
             const active = activeCategory === f.key;
             return (
               <button
                 key={f.key}
-                onClick={() => onSelectCategory(f.key)}
+                onClick={() => setActiveTab({ kind: "extras", category: f.key })}
                 className={`px-3 py-1 rounded-full text-xs font-medium transition-colors cursor-pointer ${
                   active
                     ? "bg-zinc-100 text-zinc-950"
@@ -170,13 +144,13 @@ export function ExtrasView({
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-800/50 text-xs">
-            {error ? (
+            {extrasError ? (
               <tr>
                 <td colSpan={6} className="py-12 text-center text-rose-400">
-                  Failed to load extra files: {error}
+                  Failed to load extra files: {extrasError}
                 </td>
               </tr>
-            ) : loading && extras.length === 0 ? (
+            ) : extrasLoading && extras.length === 0 ? (
               <tr>
                 <td colSpan={6} className="py-12 text-center text-zinc-500">
                   Classifying unmatched files...
@@ -194,7 +168,7 @@ export function ExtrasView({
                       <button
                         onClick={() => {
                           setSearch("");
-                          onSelectCategory("all");
+                          setActiveTab({ kind: "extras", category: "all" });
                         }}
                         className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-300 transition-colors cursor-pointer"
                       >
@@ -204,9 +178,7 @@ export function ExtrasView({
                   ) : (
                     <div className="inline-flex flex-col items-center gap-2">
                       <CheckCircle2 className="w-7 h-7 text-emerald-400" />
-                      <p className="text-sm font-medium text-zinc-200">
-                        No Extra Files
-                      </p>
+                      <p className="text-sm font-medium text-zinc-200">No Extra Files</p>
                       <p className="text-xs text-zinc-500">
                         Your scanned folders have no unmatched or duplicate files.
                       </p>
@@ -222,57 +194,54 @@ export function ExtrasView({
                   </tr>
                 )}
                 {virtualizedRows.map((ex) => (
-                <tr
-                  key={ex.id}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setCtxMenu({ x: e.clientX, y: e.clientY, extra: ex });
-                  }}
-                  className="hover:bg-zinc-900/50 transition-colors"
-                >
-                  <td className="py-2.5 pl-8 pr-4 text-zinc-400 truncate max-w-[190px]">
-                    {ex.systemName}
-                  </td>
-                  <td className="py-2.5 px-4 font-medium text-zinc-100">
-                    <div>{ex.fileName}</div>
-                    {ex.archiveMember && (
-                      <div className="text-[11px] text-zinc-500">
-                        Member: {ex.archiveMember}
-                      </div>
-                    )}
-                  </td>
-                  <td className="py-2.5 px-4 space-y-1">
-                    <ClassificationBadge type={ex.classification} />
-                    {ex.classification === "wrong_system" &&
-                      ex.matchedSystemName && (
+                  <tr
+                    key={ex.id}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setCtxMenu({ x: e.clientX, y: e.clientY, extra: ex });
+                    }}
+                    className="hover:bg-zinc-900/50 transition-colors"
+                  >
+                    <td className="py-2.5 pl-8 pr-4 text-zinc-400 truncate max-w-[190px]">
+                      {ex.systemName}
+                    </td>
+                    <td className="py-2.5 px-4 font-medium text-zinc-100">
+                      <div>{ex.fileName}</div>
+                      {ex.archiveMember && (
+                        <div className="text-[11px] text-zinc-500">Member: {ex.archiveMember}</div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-4 space-y-1">
+                      <ClassificationBadge type={ex.classification} />
+                      {ex.classification === "wrong_system" && ex.matchedSystemName && (
                         <div className="text-[11px] text-orange-300/90">
                           {ex.matchedSystemName} → {ex.matchedGameName}
                         </div>
                       )}
-                    {ex.classification === "duplicate" && ex.matchedGameName && (
-                      <div className="text-[11px] text-amber-300/90">
-                        Duplicate of: {ex.matchedGameName}
-                      </div>
-                    )}
-                  </td>
-                  <td className="py-2.5 px-4 text-right tabular-nums text-zinc-400">
-                    {formatBytes(ex.fileSize)}
-                  </td>
-                  <td className="py-2.5 px-4 font-mono text-[11px] text-zinc-400">
-                    {ex.crc ? ex.crc.toUpperCase() : "—"}
-                  </td>
-                  <td className="py-2.5 pl-4 pr-8 text-right">
-                    <button
-                      onClick={() => api.revealInExplorer(ex.filePath)}
-                      title="Reveal in Windows Explorer"
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] text-zinc-300 cursor-pointer"
-                    >
-                      <ExternalLink className="w-3 h-3" />
-                      Open
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                      {ex.classification === "duplicate" && ex.matchedGameName && (
+                        <div className="text-[11px] text-amber-300/90">
+                          Duplicate of: {ex.matchedGameName}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-4 text-right tabular-nums text-zinc-400">
+                      {formatBytes(ex.fileSize)}
+                    </td>
+                    <td className="py-2.5 px-4 font-mono text-[11px] text-zinc-400">
+                      {ex.crc ? ex.crc.toUpperCase() : "—"}
+                    </td>
+                    <td className="py-2.5 pl-4 pr-8 text-right">
+                      <button
+                        onClick={() => void handleRevealInExplorer(ex.filePath)}
+                        title="Reveal in Windows Explorer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] text-zinc-300 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        Open
+                      </button>
+                    </td>
+                  </tr>
+                ))}
                 {bottomPad > 0 && (
                   <tr style={{ height: bottomPad }} aria-hidden="true">
                     <td colSpan={6} />
@@ -286,7 +255,12 @@ export function ExtrasView({
         {filtered.length > visibleCount && (
           <div className="py-4 px-8 border-t border-zinc-800/60 flex items-center justify-center">
             <button
-              onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+              onClick={() =>
+                setPagination({
+                  resetKey: filterResetKey,
+                  count: visibleCount + PAGE_SIZE,
+                })
+              }
               className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 transition-colors cursor-pointer"
             >
               Show more (showing {visibleRows.length.toLocaleString()} of{" "}
@@ -305,36 +279,26 @@ export function ExtrasView({
                 {
                   label: "Reveal in Explorer",
                   icon: <ExternalLink className="w-3.5 h-3.5" />,
-                  onClick: () => api.revealInExplorer(ctxMenu.extra.filePath),
+                  onClick: () => void handleRevealInExplorer(ctxMenu.extra.filePath),
                 },
                 {
                   label: "Copy Filename",
                   icon: <Copy className="w-3.5 h-3.5" />,
                   dividerBefore: true,
-                  onClick: () => {
-                    navigator.clipboard.writeText(ctxMenu.extra.fileName);
-                    onNotify?.("Copied filename to clipboard.");
-                  },
+                  onClick: () => void handleCopyText(ctxMenu.extra.fileName, "filename"),
                 },
                 {
                   label: "Copy Full Path",
                   icon: <Copy className="w-3.5 h-3.5" />,
-                  onClick: () => {
-                    navigator.clipboard.writeText(ctxMenu.extra.filePath);
-                    onNotify?.("Copied file path to clipboard.");
-                  },
+                  onClick: () => void handleCopyText(ctxMenu.extra.filePath, "file path"),
                 },
                 ...(ctxMenu.extra.crc
                   ? [
                       {
                         label: "Copy CRC32",
                         icon: <Copy className="w-3.5 h-3.5" />,
-                        onClick: () => {
-                          navigator.clipboard.writeText(
-                            ctxMenu.extra.crc!.toUpperCase()
-                          );
-                          onNotify?.("Copied CRC32 to clipboard.");
-                        },
+                        onClick: () =>
+                          void handleCopyText(ctxMenu.extra.crc!.toUpperCase(), "CRC32"),
                       },
                     ]
                   : []),

@@ -1,4 +1,10 @@
-import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useRef, useState } from "react";
+import {
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 interface UseSidebarResizeOptions {
   storageKey?: string;
@@ -48,9 +54,7 @@ export function useSidebarResize({
 
     const handleMouseMove = (e: MouseEvent) => {
       if (!dragRef.current) return;
-      setWidth(
-        clampWidth(dragRef.current.startWidth + (e.clientX - dragRef.current.startX))
-      );
+      setWidth(clampWidth(dragRef.current.startWidth + (e.clientX - dragRef.current.startX)));
     };
 
     const handleMouseUp = () => {
@@ -73,14 +77,11 @@ export function useSidebarResize({
     };
   }, [isResizing, clampWidth, storageKey]);
 
-  const handleResizeStart = useCallback(
-    (e: ReactMouseEvent) => {
-      e.preventDefault();
-      dragRef.current = { startX: e.clientX, startWidth: widthRef.current };
-      setIsResizing(true);
-    },
-    []
-  );
+  const handleResizeStart = useCallback((e: ReactMouseEvent) => {
+    e.preventDefault();
+    dragRef.current = { startX: e.clientX, startWidth: widthRef.current };
+    setIsResizing(true);
+  }, []);
 
   const handleResizeReset = useCallback(() => {
     setWidth(defaultWidth);

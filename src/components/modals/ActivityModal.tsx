@@ -1,44 +1,61 @@
 import { useEffect, useState } from "react";
-import { History, Trash2, X, Loader2 } from "lucide-react";
-import { api } from "../api";
-import type { ActivityEntry } from "../types";
+import { AlertCircle, History, Loader2, Trash2, X } from "lucide-react";
+import { parseAppError, tauriApi } from "../../api/tauri";
+import { formatEpoch } from "../../domain/formatters";
+import type { ActivityEntry } from "../../types";
 
 interface ActivityModalProps {
   open: boolean;
   onClose: () => void;
 }
 
-function formatEpoch(secsStr: string): string {
-  const secs = Number(secsStr);
-  if (!Number.isFinite(secs) || secs <= 0) return secsStr;
-  const d = new Date(secs * 1000);
-  return d.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+export function ActivityModal({ open, onClose }: ActivityModalProps) {
+  if (!open) return null;
+  return <ActivityModalContent onClose={onClose} />;
 }
 
-export function ActivityModal({ open, onClose }: ActivityModalProps) {
-  const [entries, setEntries] = useState<ActivityEntry[]>([]);
-  const [loading, setLoading] = useState(false);
+function ActivityModalContent({ onClose }: { onClose: () => void }) {
+  const [state, setState] = useState<{
+    loaded: boolean;
+    entries: ActivityEntry[];
+    error: string | null;
+  }>({
+    loaded: false,
+    entries: [],
+    error: null,
+  });
 
   useEffect(() => {
-    if (!open) return;
-    setLoading(true);
-    api
+    let active = true;
+    tauriApi
       .getActivityLog(100)
-      .then(setEntries)
-      .catch(() => setEntries([]))
-      .finally(() => setLoading(false));
-  }, [open]);
-
-  if (!open) return null;
+      .then((entries) => {
+        if (active) setState({ loaded: true, entries, error: null });
+      })
+      .catch((e) => {
+        if (active) {
+          setState({
+            loaded: true,
+            entries: [],
+            error: parseAppError(e).message,
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleClear = async () => {
-    await api.clearActivityLog();
-    setEntries([]);
+    try {
+      await tauriApi.clearActivityLog();
+      setState({ loaded: true, entries: [], error: null });
+    } catch (e) {
+      setState((prev) => ({
+        ...prev,
+        error: parseAppError(e).message,
+      }));
+    }
   };
 
   return (
@@ -50,18 +67,16 @@ export function ActivityModal({ open, onClose }: ActivityModalProps) {
               <History className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-semibold text-zinc-100">
-                Recent Activity
-              </h3>
+              <h3 className="text-sm font-semibold text-zinc-100">Recent Activity</h3>
               <p className="text-[11px] text-zinc-500">
                 Scans, drag-and-drop ingests, and file operations
               </p>
             </div>
           </div>
           <div className="flex items-center gap-2">
-            {entries.length > 0 && (
+            {state.entries.length > 0 && (
               <button
-                onClick={handleClear}
+                onClick={() => void handleClear()}
                 className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-medium text-zinc-400 hover:text-rose-300 flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -78,17 +93,22 @@ export function ActivityModal({ open, onClose }: ActivityModalProps) {
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-2">
-          {loading ? (
+          {state.error && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-rose-950/70 border border-rose-800/60 text-rose-200 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{state.error}</span>
+            </div>
+          )}
+
+          {!state.loaded ? (
             <div className="py-12 flex items-center justify-center gap-2 text-xs text-zinc-400">
               <Loader2 className="w-4 h-4 animate-spin text-indigo-400" />
               Loading activity log...
             </div>
-          ) : entries.length === 0 ? (
-            <div className="py-12 text-center text-xs text-zinc-500">
-              No activity recorded yet.
-            </div>
+          ) : state.entries.length === 0 ? (
+            <div className="py-12 text-center text-xs text-zinc-500">No activity recorded yet.</div>
           ) : (
-            entries.map((entry) => {
+            state.entries.map((entry) => {
               const badgeClass =
                 entry.kind === "file_op"
                   ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
@@ -111,11 +131,7 @@ export function ActivityModal({ open, onClose }: ActivityModalProps) {
                         {entry.summary}
                       </span>
                     </div>
-                    {entry.details && (
-                      <p className="text-[11px] text-zinc-400">
-                        {entry.details}
-                      </p>
-                    )}
+                    {entry.details && <p className="text-[11px] text-zinc-400">{entry.details}</p>}
                   </div>
                   <span className="text-[11px] text-zinc-500 tabular-nums shrink-0">
                     {formatEpoch(entry.timestamp)}

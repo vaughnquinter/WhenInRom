@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { AlertTriangle, ArrowRight, CheckCircle2, X } from "lucide-react";
-import type { FileOpPreview } from "../types";
+import { AlertCircle, AlertTriangle, ArrowRight, CheckCircle2, X } from "lucide-react";
+import { parseAppError } from "../../api/tauri";
+import type { FileOpPreview } from "../../types";
 
 interface FileOpModalProps {
   open: boolean;
@@ -25,22 +26,46 @@ export function FileOpModal({
   onClose,
   onConfirm,
 }: FileOpModalProps) {
-  const [busy, setBusy] = useState(false);
-
   if (!open) return null;
+  return (
+    <FileOpModalContent
+      title={title}
+      description={description}
+      confirmLabel={confirmLabel}
+      preview={preview}
+      loading={loading}
+      onClose={onClose}
+      onConfirm={onConfirm}
+    />
+  );
+}
+
+function FileOpModalContent({
+  title,
+  description,
+  confirmLabel,
+  preview,
+  loading,
+  onClose,
+  onConfirm,
+}: Omit<FileOpModalProps, "open">) {
+  const [busy, setBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
 
   const readyItems = preview?.items.filter((i) => i.status === "ready") ?? [];
   const skippedItems = preview?.items.filter((i) => i.status === "skip") ?? [];
   const displayItems = [...readyItems, ...skippedItems].slice(0, MAX_DISPLAY);
-  const remaining =
-    (preview?.items.length ?? 0) - displayItems.length;
+  const remaining = (preview?.items.length ?? 0) - displayItems.length;
 
   const handleConfirm = async () => {
     if (!preview || preview.readyCount === 0) return;
     setBusy(true);
+    setConfirmError(null);
     try {
       await onConfirm();
       onClose();
+    } catch (e) {
+      setConfirmError(parseAppError(e).message);
     } finally {
       setBusy(false);
     }
@@ -64,6 +89,13 @@ export function FileOpModal({
         </div>
 
         <div className="flex-1 overflow-y-auto p-6 space-y-4">
+          {confirmError && (
+            <div className="px-3.5 py-2.5 rounded-xl bg-rose-950/70 border border-rose-800/60 text-rose-200 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{confirmError}</span>
+            </div>
+          )}
+
           {loading || !preview ? (
             <div className="py-12 text-center text-xs text-zinc-400">
               Scanning files and preparing preview...
@@ -92,19 +124,13 @@ export function FileOpModal({
                   <div
                     key={`${item.id}-${idx}`}
                     className={`px-4 py-2.5 text-xs space-y-1 ${
-                      item.status === "skip"
-                        ? "bg-zinc-900/30 opacity-75"
-                        : "bg-zinc-950"
+                      item.status === "skip" ? "bg-zinc-900/30 opacity-75" : "bg-zinc-950"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-medium text-zinc-200 truncate">
-                        {item.label}
-                      </span>
+                      <span className="font-medium text-zinc-200 truncate">{item.label}</span>
                       {item.status === "skip" && item.reason && (
-                        <span className="text-[11px] text-amber-300 shrink-0">
-                          {item.reason}
-                        </span>
+                        <span className="text-[11px] text-amber-300 shrink-0">{item.reason}</span>
                       )}
                     </div>
                     <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-400 min-w-0">
@@ -114,10 +140,7 @@ export function FileOpModal({
                       {item.targetPath && (
                         <>
                           <ArrowRight className="w-3 h-3 shrink-0 text-zinc-600" />
-                          <span
-                            className="truncate text-indigo-300"
-                            title={item.targetPath}
-                          >
+                          <span className="truncate text-indigo-300" title={item.targetPath}>
                             {shortTarget(item.targetPath)}
                           </span>
                         </>
@@ -129,8 +152,8 @@ export function FileOpModal({
 
               {remaining > 0 && (
                 <p className="text-[11px] text-zinc-500 text-center">
-                  Showing first {MAX_DISPLAY} items ({remaining.toLocaleString()}{" "}
-                  more will also be processed).
+                  Showing first {MAX_DISPLAY} items ({remaining.toLocaleString()} more will also be
+                  processed).
                 </p>
               )}
             </>
@@ -146,7 +169,7 @@ export function FileOpModal({
             Cancel
           </button>
           <button
-            onClick={handleConfirm}
+            onClick={() => void handleConfirm()}
             disabled={busy || loading || !preview || preview.readyCount === 0}
             className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium cursor-pointer"
           >

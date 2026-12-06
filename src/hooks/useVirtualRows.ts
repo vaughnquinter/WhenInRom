@@ -16,14 +16,15 @@ export function useVirtualRows({
   resetKey,
 }: UseVirtualRowsOptions) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const prevResetKeyRef = useRef(resetKey);
-  const [scrollTop, setScrollTop] = useState(0);
+  const resetKeyRef = useRef(resetKey);
+  const [scrollState, setScrollState] = useState<{
+    key: unknown;
+    top: number;
+  }>({ key: resetKey, top: 0 });
   const [viewportHeight, setViewportHeight] = useState(600);
 
   useEffect(() => {
-    if (prevResetKeyRef.current === resetKey) return;
-    prevResetKeyRef.current = resetKey;
-    setScrollTop(0);
+    resetKeyRef.current = resetKey;
     if (scrollRef.current) {
       scrollRef.current.scrollTop = 0;
     }
@@ -33,14 +34,16 @@ export function useVirtualRows({
     const el = scrollRef.current;
     if (!el) return;
 
-    setViewportHeight(el.clientHeight || 600);
+    const initRaf = requestAnimationFrame(() => {
+      setViewportHeight(el.clientHeight || 600);
+    });
 
     let rafId = 0;
     const onScroll = () => {
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        setScrollTop(el.scrollTop);
+        setScrollState({ key: resetKeyRef.current, top: el.scrollTop });
       });
     };
 
@@ -51,6 +54,7 @@ export function useVirtualRows({
     el.addEventListener("scroll", onScroll, { passive: true });
 
     return () => {
+      cancelAnimationFrame(initRaf);
       if (rafId) cancelAnimationFrame(rafId);
       observer.disconnect();
       el.removeEventListener("scroll", onScroll);
@@ -67,6 +71,7 @@ export function useVirtualRows({
     };
   }
 
+  const scrollTop = scrollState.key === resetKey ? scrollState.top : 0;
   const startIdx = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
   const visibleCount = Math.ceil(viewportHeight / rowHeight) + overscan * 2;
   const endIdx = Math.min(totalCount, startIdx + visibleCount);

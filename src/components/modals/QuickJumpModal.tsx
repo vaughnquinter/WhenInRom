@@ -1,18 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Search,
+  CornerDownLeft,
+  FileWarning,
+  Gamepad2,
+  History,
   LayoutDashboard,
   ListTodo,
-  FileWarning,
-  Settings,
-  History,
-  Gamepad2,
   Loader2,
-  CornerDownLeft,
+  Search,
+  Settings,
 } from "lucide-react";
-import { api, formatPercent, getPercentColorClass } from "../api";
-import type { RomEntryView, SystemSummary } from "../types";
-import type { NavTab } from "./Sidebar";
+import { tauriApi } from "../../api/tauri";
+import { formatPercent, getPercentColorClass } from "../../domain/formatters";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+import type { NavTab, RomEntryView, SystemSummary } from "../../types";
 
 interface QuickJumpModalProps {
   open: boolean;
@@ -28,7 +29,7 @@ type JumpItem =
       kind: "nav";
       label: string;
       sublabel: string;
-      icon: React.ReactNode;
+      icon: ReactNode;
       action: () => void;
     }
   | {
@@ -51,50 +52,69 @@ export function QuickJumpModal({
   onSelectTab,
   onOpenActivity,
 }: QuickJumpModalProps) {
+  if (!open) return null;
+  return (
+    <QuickJumpModalContent
+      systems={systems}
+      onClose={onClose}
+      onSelectTab={onSelectTab}
+      onOpenActivity={onOpenActivity}
+    />
+  );
+}
+
+function QuickJumpModalContent({
+  systems,
+  onClose,
+  onSelectTab,
+  onOpenActivity,
+}: Omit<QuickJumpModalProps, "open">) {
   const [query, setQuery] = useState("");
-  const [romResults, setRomResults] = useState<RomEntryView[]>([]);
-  const [searchingRoms, setSearchingRoms] = useState(false);
+  const [searchState, setSearchState] = useState<{
+    query: string;
+    results: RomEntryView[];
+  }>({
+    query: "",
+    results: [],
+  });
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    if (open) {
-      setQuery("");
-      setRomResults([]);
-      setSelectedIndex(0);
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
-  }, [open]);
+  const trimmedQuery = query.trim();
+  const debouncedQuery = useDebouncedValue(trimmedQuery, 180);
 
   useEffect(() => {
-    if (!open) return;
-    const trimmed = query.trim();
-    if (trimmed.length < 2) {
-      setRomResults([]);
-      setSearchingRoms(false);
-      return;
-    }
+    const raf = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  useEffect(() => {
+    if (debouncedQuery.length < 2) return;
     let cancelled = false;
-    setSearchingRoms(true);
-    const timer = setTimeout(() => {
-      api
-        .searchAllRoms(trimmed, 25)
-        .then((res) => {
-          if (!cancelled) setRomResults(res);
-        })
-        .catch(() => {
-          if (!cancelled) setRomResults([]);
-        })
-        .finally(() => {
-          if (!cancelled) setSearchingRoms(false);
-        });
-    }, 180);
+    tauriApi
+      .searchAllRoms(debouncedQuery, 25)
+      .then((res) => {
+        if (!cancelled) {
+          setSearchState({ query: debouncedQuery, results: res });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSearchState({ query: debouncedQuery, results: [] });
+        }
+      });
 
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
-  }, [open, query]);
+  }, [debouncedQuery]);
+
+  const searchingRoms = debouncedQuery.length >= 2 && searchState.query !== debouncedQuery;
+  const romResults = useMemo(
+    () =>
+      trimmedQuery.length >= 2 && searchState.query === debouncedQuery ? searchState.results : [],
+    [trimmedQuery.length, searchState.query, searchState.results, debouncedQuery]
+  );
 
   const items: JumpItem[] = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -162,8 +182,7 @@ export function QuickJumpModal({
       if (
         !q ||
         (nav.kind === "nav" &&
-          (nav.label.toLowerCase().includes(q) ||
-            nav.sublabel.toLowerCase().includes(q)))
+          (nav.label.toLowerCase().includes(q) || nav.sublabel.toLowerCase().includes(q)))
       ) {
         list.push(nav);
       }
@@ -191,7 +210,11 @@ export function QuickJumpModal({
         kind: "rom",
         rom,
         action: () => {
-          onSelectTab({ kind: "system", systemId: rom.systemId });
+          onSelectTab({
+            kind: "system",
+            systemId: rom.systemId,
+            initialSearch: rom.gameName,
+          });
           onClose();
         },
       });
@@ -200,13 +223,9 @@ export function QuickJumpModal({
     return list;
   }, [query, systems, romResults, onSelectTab, onOpenActivity, onClose]);
 
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [items.length]);
+  const activeIndex = items.length === 0 ? 0 : Math.min(selectedIndex, items.length - 1);
 
-  if (!open) return null;
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       e.preventDefault();
       onClose();
@@ -215,12 +234,10 @@ export function QuickJumpModal({
       setSelectedIndex((i) => (items.length === 0 ? 0 : (i + 1) % items.length));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setSelectedIndex((i) =>
-        items.length === 0 ? 0 : (i - 1 + items.length) % items.length
-      );
+      setSelectedIndex((i) => (items.length === 0 ? 0 : (i - 1 + items.length) % items.length));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      const target = items[selectedIndex];
+      const target = items[activeIndex];
       if (target) target.action();
     }
   };
@@ -242,13 +259,14 @@ export function QuickJumpModal({
             ref={inputRef}
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setSelectedIndex(0);
+            }}
             placeholder="Jump to system, view, or search ROMs by name / CRC..."
             className="flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
           />
-          {searchingRoms && (
-            <Loader2 className="w-4 h-4 text-indigo-400 animate-spin shrink-0" />
-          )}
+          {searchingRoms && <Loader2 className="w-4 h-4 text-indigo-400 animate-spin shrink-0" />}
           <kbd className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] text-zinc-500">
             Esc
           </kbd>
@@ -261,7 +279,7 @@ export function QuickJumpModal({
             </div>
           ) : (
             items.map((item, idx) => {
-              const active = idx === selectedIndex;
+              const active = idx === activeIndex;
               if (item.kind === "nav") {
                 return (
                   <button
@@ -283,9 +301,7 @@ export function QuickJumpModal({
                         </span>
                       </span>
                     </span>
-                    {active && (
-                      <CornerDownLeft className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                    )}
+                    {active && <CornerDownLeft className="w-3.5 h-3.5 text-zinc-400 shrink-0" />}
                   </button>
                 );
               }
@@ -309,8 +325,8 @@ export function QuickJumpModal({
                           {sys.name}
                         </span>
                         <span className="text-[11px] text-zinc-500 block">
-                          {sys.haveCount.toLocaleString()} /{" "}
-                          {sys.totalRoms.toLocaleString()} verified
+                          {sys.haveCount.toLocaleString()} / {sys.totalRoms.toLocaleString()}{" "}
+                          verified
                         </span>
                       </span>
                     </span>
@@ -343,9 +359,7 @@ export function QuickJumpModal({
                   }`}
                 >
                   <span className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${statusDot}`}
-                    />
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${statusDot}`} />
                     <span className="min-w-0">
                       <span className="text-xs font-medium text-zinc-100 block truncate">
                         {rom.gameName}

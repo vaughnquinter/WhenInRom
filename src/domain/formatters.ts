@@ -6,11 +6,7 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${(bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-export function formatPercent(
-  have: number,
-  total: number,
-  decimals = 2
-): string {
+export function formatPercent(have: number, total: number, decimals = 2): string {
   if (total <= 0) return (0).toFixed(decimals);
   return ((have / total) * 100).toFixed(decimals);
 }

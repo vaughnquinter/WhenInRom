@@ -83,9 +83,7 @@ export function onWindowResized(handler: () => void): UnlistenFn {
   };
 }
 
-export function onWindowDragDrop(
-  handler: (payload: DragDropEventPayload) => void
-): UnlistenFn {
+export function onWindowDragDrop(handler: (payload: DragDropEventPayload) => void): UnlistenFn {
   if (!isTauriRuntime()) {
     return () => {};
   }

@@ -45,9 +45,7 @@ export function ConfirmModal({
           </button>
         </div>
 
-        <div className="px-5 py-4 text-xs text-zinc-400 leading-relaxed">
-          {description}
-        </div>
+        <div className="px-5 py-4 text-xs text-zinc-400 leading-relaxed">{description}</div>
 
         <div className="px-5 py-3.5 border-t border-zinc-800 bg-zinc-900/40 flex items-center justify-end gap-2">
           <button
@@ -59,9 +57,7 @@ export function ConfirmModal({
           <button
             onClick={onConfirm}
             className={`px-4 py-2 rounded-xl text-xs font-medium text-white transition-colors cursor-pointer ${
-              danger
-                ? "bg-rose-600 hover:bg-rose-500"
-                : "bg-indigo-600 hover:bg-indigo-500"
+              danger ? "bg-rose-600 hover:bg-rose-500" : "bg-indigo-600 hover:bg-indigo-500"
             }`}
           >
             {confirmLabel}

@@ -3,4 +3,9 @@ export type NavTab =
   | { kind: "missing" }
   | { kind: "extras"; category?: string }
   | { kind: "settings" }
-  | { kind: "system"; systemId: number; subcategory?: string };
+  | {
+      kind: "system";
+      systemId: number;
+      subcategory?: string;
+      initialSearch?: string;
+    };

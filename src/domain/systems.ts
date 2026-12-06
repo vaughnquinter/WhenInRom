@@ -44,14 +44,10 @@ export function filterVisibleSystems(
   if (showEmptyFolders) {
     return systems;
   }
-  return systems.filter(
-    (s) => !s.romFolder || s.folderHasFiles || s.haveCount > 0
-  );
+  return systems.filter((s) => !s.romFolder || s.folderHasFiles || s.haveCount > 0);
 }
 
-export function groupByManufacturer(
-  systems: SystemSummary[]
-): ManufacturerGroup[] {
+export function groupByManufacturer(systems: SystemSummary[]): ManufacturerGroup[] {
   const map = new Map<string, { sys: SystemSummary; consoleName: string }[]>();
   for (const sys of systems) {
     const { manufacturer, consoleName } = splitSystemName(sys.name);
@@ -67,9 +63,7 @@ export function groupByManufacturer(
     })
     .map(([manufacturer, items]) => ({
       manufacturer,
-      items: [...items].sort((a, b) =>
-        a.consoleName.localeCompare(b.consoleName)
-      ),
+      items: [...items].sort((a, b) => a.consoleName.localeCompare(b.consoleName)),
     }));
 }
 
@@ -79,9 +73,7 @@ export function sortSystems(
   filterText = ""
 ): SystemSummary[] {
   const q = filterText.trim().toLowerCase();
-  const list = q
-    ? systems.filter((s) => s.name.toLowerCase().includes(q))
-    : systems;
+  const list = q ? systems.filter((s) => s.name.toLowerCase().includes(q)) : systems;
 
   return [...list].sort((a, b) => {
     if (sortBy === "pct") {

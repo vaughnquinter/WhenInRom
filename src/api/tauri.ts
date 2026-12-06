@@ -108,22 +108,18 @@ export function isCancelledError(err: unknown): boolean {
 export const tauriApi = {
   getSystems: () => invoke<SystemSummary[]>("get_systems"),
 
-  importDatFiles: (paths: string[]) =>
-    invoke<SystemSummary[]>("import_dat_files", { paths }),
+  importDatFiles: (paths: string[]) => invoke<SystemSummary[]>("import_dat_files", { paths }),
 
-  importDatPack: (path: string) =>
-    invoke<SystemSummary[]>("import_dat_pack", { path }),
+  importDatPack: (path: string) => invoke<SystemSummary[]>("import_dat_pack", { path }),
 
   loadSampleDat: () => invoke<SystemSummary>("load_sample_dat"),
 
   setSystemFolder: (systemId: number, folderPath: string) =>
     invoke<SystemSummary>("set_system_folder", { systemId, folderPath }),
 
-  deleteSystem: (systemId: number) =>
-    invoke<void>("delete_system", { systemId }),
+  deleteSystem: (systemId: number) => invoke<void>("delete_system", { systemId }),
 
-  scanSystem: (systemId: number) =>
-    invoke<SystemSummary>("scan_system", { systemId }),
+  scanSystem: (systemId: number) => invoke<SystemSummary>("scan_system", { systemId }),
 
   scanAllSystems: () => invoke<SystemSummary[]>("scan_all_systems"),
 
@@ -146,14 +142,9 @@ export const tauriApi = {
       limit: limit === undefined ? null : limit,
     }),
 
-  revealInExplorer: (path: string) =>
-    invoke<void>("reveal_in_explorer", { path }),
+  revealInExplorer: (path: string) => invoke<void>("reveal_in_explorer", { path }),
 
-  getAllMissingRoms: (
-    search?: string,
-    region?: string,
-    limit?: number | null
-  ) =>
+  getAllMissingRoms: (search?: string, region?: string, limit?: number | null) =>
     invoke<RomEntryView[]>("get_all_missing_roms", {
       search: search || null,
       region: region || null,
@@ -165,13 +156,11 @@ export const tauriApi = {
 
   getSettings: () => invoke<AppSettings>("get_settings"),
 
-  saveSettings: (settings: AppSettings) =>
-    invoke<void>("save_settings", { settings }),
+  saveSettings: (settings: AppSettings) => invoke<void>("save_settings", { settings }),
 
   getDatCatalog: () => invoke<CatalogEntryView[]>("get_dat_catalog"),
 
-  preloadDats: (catalogIds: string[]) =>
-    invoke<SystemSummary[]>("preload_dats", { catalogIds }),
+  preloadDats: (catalogIds: string[]) => invoke<SystemSummary[]>("preload_dats", { catalogIds }),
 
   discoverMainRomFolder: (folderPath: string, autoDownloadDats = true) =>
     invoke<DiscoverResult>("discover_main_rom_folder", {
@@ -189,8 +178,7 @@ export const tauriApi = {
 
   openDataDir: () => invoke<void>("open_data_dir"),
 
-  getActivityLog: (limit = 100) =>
-    invoke<ActivityEntry[]>("get_activity_log", { limit }),
+  getActivityLog: (limit = 100) => invoke<ActivityEntry[]>("get_activity_log", { limit }),
 
   clearActivityLog: () => invoke<void>("clear_activity_log"),
 
@@ -229,17 +217,13 @@ export const tauriApi = {
   applyOrganizeCollection: (options: OrganizeOptions) =>
     invoke<FileOpResult>("apply_organize_collection", { options }),
 
-  ingestDroppedPaths: (paths: string[]) =>
-    invoke<IngestResult>("ingest_dropped_paths", { paths }),
+  ingestDroppedPaths: (paths: string[]) => invoke<IngestResult>("ingest_dropped_paths", { paths }),
 
   writeExportFile: (path: string, content: string) =>
     invoke<void>("write_export_file", { path, content }),
 };
 
-function subscribeTauriEvent<T>(
-  eventName: string,
-  handler: (payload: T) => void
-): UnlistenFn {
+function subscribeTauriEvent<T>(eventName: string, handler: (payload: T) => void): UnlistenFn {
   if (!isTauriRuntime()) {
     return () => {};
   }
@@ -270,20 +254,14 @@ function subscribeTauriEvent<T>(
   };
 }
 
-export function onScanProgress(
-  handler: (payload: ScanProgress) => void
-): UnlistenFn {
+export function onScanProgress(handler: (payload: ScanProgress) => void): UnlistenFn {
   return subscribeTauriEvent("scan-progress", handler);
 }
 
-export function onIngestProgress(
-  handler: (payload: IngestProgress) => void
-): UnlistenFn {
+export function onIngestProgress(handler: (payload: IngestProgress) => void): UnlistenFn {
   return subscribeTauriEvent("ingest-progress", handler);
 }
 
-export function onStartupSyncComplete(
-  handler: (aliasChanged: boolean) => void
-): UnlistenFn {
+export function onStartupSyncComplete(handler: (aliasChanged: boolean) => void): UnlistenFn {
   return subscribeTauriEvent("startup-sync-complete", handler);
 }

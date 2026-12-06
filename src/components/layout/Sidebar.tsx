@@ -1,244 +1,85 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import {
-  LayoutDashboard,
-  ListTodo,
-  FileWarning,
-  Settings,
-  HardDrive,
-  ChevronRight,
   ChevronDown,
-  Globe,
-  Tag,
+  ChevronRight,
+  FileWarning,
   Folder,
   FolderOpen,
+  Globe,
+  HardDrive,
   History,
+  LayoutDashboard,
+  ListTodo,
+  Settings,
+  Tag,
 } from "lucide-react";
-import { formatPercent, getPercentColorClass } from "../api";
-import type { NavTab, SystemSummary } from "../types";
+import { EXTRA_CATEGORIES } from "../../domain/extras";
+import { formatPercent, getPercentColorClass } from "../../domain/formatters";
+import { filterVisibleSystems, groupByManufacturer } from "../../domain/systems";
+import { useLocalStorageState } from "../../hooks/useLocalStorageState";
+import { useSidebarResize } from "../../hooks/useSidebarResize";
+import { useAppContext } from "../../state/context";
 
-export type { NavTab };
+export function Sidebar() {
+  const {
+    systems,
+    extraCounts,
+    ensureExtrasLoaded,
+    activeTab,
+    showEmptyFolders,
+    setActiveTab,
+    setActivityOpen,
+  } = useAppContext();
 
-const SIDEBAR_WIDTH_STORAGE_KEY = "wheninrom.sidebar.width";
-const DEFAULT_SIDEBAR_WIDTH = 272;
-const MIN_SIDEBAR_WIDTH = 220;
-const MAX_SIDEBAR_WIDTH = 520;
-
-function splitSystemName(name: string): {
-  manufacturer: string;
-  consoleName: string;
-} {
-  const idx = name.indexOf(" - ");
-  if (idx > 0) {
-    const manufacturer = name.slice(0, idx).trim();
-    const consoleName = name.slice(idx + 3).trim();
-    if (manufacturer && consoleName) {
-      return { manufacturer, consoleName };
-    }
-  }
-  return { manufacturer: "Other", consoleName: name.trim() };
-}
-
-const EXTRA_SUBCATEGORIES = [
-  { key: "wrong_system", label: "Wrong System" },
-  { key: "duplicate", label: "Duplicates" },
-  { key: "hack", label: "Hacks & Trans" },
-  { key: "disc_compressed", label: "Compressed Discs" },
-  { key: "homebrew", label: "Homebrew" },
-  { key: "bios", label: "BIOS" },
-  { key: "prototype", label: "Prototypes" },
-  { key: "unidentified", label: "Unidentified" },
-];
-
-interface SidebarProps {
-  systems: SystemSummary[];
-  extraCounts: Record<string, number>;
-  activeTab: NavTab;
-  showEmptyFolders: boolean;
-  onSelectTab: (tab: NavTab) => void;
-  onOpenActivity: () => void;
-}
-
-export function Sidebar({
-  systems,
-  extraCounts,
-  activeTab,
-  showEmptyFolders,
-  onSelectTab,
-  onOpenActivity,
-}: SidebarProps) {
-  const [expandedIds, setExpandedIds] = useState<Record<number, boolean>>(() => {
-    try {
-      const raw = localStorage.getItem("wheninrom.sidebar.expandedSystems");
-      return raw ? (JSON.parse(raw) as Record<number, boolean>) : {};
-    } catch {
-      return {};
-    }
-  });
-  const [expandedMfgs, setExpandedMfgs] = useState<Record<string, boolean>>(() => {
-    try {
-      const raw = localStorage.getItem("wheninrom.sidebar.expandedMfgs");
-      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [expandedIds, setExpandedIds] = useLocalStorageState<Record<number, boolean>>(
+    "wheninrom.sidebar.expandedSystems",
+    {}
+  );
+  const [expandedMfgs, setExpandedMfgs] = useLocalStorageState<Record<string, boolean>>(
+    "wheninrom.sidebar.expandedMfgs",
+    {}
+  );
   const [extrasExpanded, setExtrasExpanded] = useState<boolean | null>(null);
-  const [width, setWidth] = useState<number>(() => {
-    try {
-      const raw = localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
-      if (raw !== null) {
-        const parsed = Number(raw);
-        if (Number.isFinite(parsed)) {
-          return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, parsed));
-        }
-      }
-    } catch {
-      // Ignore storage errors
-    }
-    return DEFAULT_SIDEBAR_WIDTH;
-  });
-  const [isResizing, setIsResizing] = useState(false);
-  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
-  const widthRef = useRef(width);
-  widthRef.current = width;
 
-  useEffect(() => {
-    if (!isResizing) return;
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
+  const { width, isResizing, handleResizeStart, handleResizeReset } = useSidebarResize();
 
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!dragRef.current) return;
-      const next = Math.min(
-        MAX_SIDEBAR_WIDTH,
-        Math.max(
-          MIN_SIDEBAR_WIDTH,
-          dragRef.current.startWidth + (e.clientX - dragRef.current.startX)
-        )
-      );
-      setWidth(next);
-    };
-
-    const handleMouseUp = () => {
-      setIsResizing(false);
-      dragRef.current = null;
-      try {
-        localStorage.setItem(
-          SIDEBAR_WIDTH_STORAGE_KEY,
-          String(widthRef.current)
-        );
-      } catch {
-        // Ignore storage errors
-      }
-    };
-
-    window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
-    return () => {
-      window.removeEventListener("mousemove", handleMouseMove);
-      window.removeEventListener("mouseup", handleMouseUp);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-  }, [isResizing]);
-
-  const handleResizeStart = (e: React.MouseEvent) => {
-    e.preventDefault();
-    dragRef.current = { startX: e.clientX, startWidth: width };
-    setIsResizing(true);
-  };
-
-  const handleResizeReset = () => {
-    setWidth(DEFAULT_SIDEBAR_WIDTH);
-    try {
-      localStorage.setItem(
-        SIDEBAR_WIDTH_STORAGE_KEY,
-        String(DEFAULT_SIDEBAR_WIDTH)
-      );
-    } catch {
-      // Ignore storage errors
-    }
-  };
-
-  const visibleSystems = showEmptyFolders
-    ? systems
-    : systems.filter(
-        (s) => !s.romFolder || s.folderHasFiles || s.haveCount > 0
-      );
-
-  const totalMissing = visibleSystems.reduce(
-    (acc, s) => acc + s.missingCount + s.badHashCount,
-    0
+  const visibleSystems = useMemo(
+    () => filterVisibleSystems(systems, showEmptyFolders),
+    [systems, showEmptyFolders]
   );
-  const totalExtras = systems.reduce((acc, s) => acc + s.extraCount, 0);
-  const populatedExtraCats = EXTRA_SUBCATEGORIES.filter(
-    (c) => (extraCounts[c.key] ?? 0) > 0
+
+  const totalMissing = useMemo(
+    () => visibleSystems.reduce((acc, s) => acc + s.missingCount + s.badHashCount, 0),
+    [visibleSystems]
   );
+
+  const totalExtras = useMemo(() => systems.reduce((acc, s) => acc + s.extraCount, 0), [systems]);
+
+  const populatedExtraCats = useMemo(
+    () => EXTRA_CATEGORIES.filter((c) => (extraCounts[c.key] ?? 0) > 0),
+    [extraCounts]
+  );
+
+  const manufacturerGroups = useMemo(() => groupByManufacturer(visibleSystems), [visibleSystems]);
+
   const isExtrasExpanded = extrasExpanded ?? activeTab.kind === "extras";
   const isExtrasSelected = activeTab.kind === "extras";
   const isExtrasAllActive =
     isExtrasSelected && (!activeTab.category || activeTab.category === "all");
 
   const toggleExpand = (systemId: number) => {
-    setExpandedIds((prev) => {
-      const next = {
-        ...prev,
-        [systemId]: !(prev[systemId] ?? false),
-      };
-      try {
-        localStorage.setItem(
-          "wheninrom.sidebar.expandedSystems",
-          JSON.stringify(next)
-        );
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
+    setExpandedIds((prev) => ({
+      ...prev,
+      [systemId]: !(prev[systemId] ?? false),
+    }));
   };
 
   const toggleMfg = (mfg: string, currentlyExpanded: boolean) => {
-    setExpandedMfgs((prev) => {
-      const next = {
-        ...prev,
-        [mfg]: !currentlyExpanded,
-      };
-      try {
-        localStorage.setItem(
-          "wheninrom.sidebar.expandedMfgs",
-          JSON.stringify(next)
-        );
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
+    setExpandedMfgs((prev) => ({
+      ...prev,
+      [mfg]: !currentlyExpanded,
+    }));
   };
-
-  const manufacturerGroups = (() => {
-    const map = new Map<
-      string,
-      { sys: SystemSummary; consoleName: string }[]
-    >();
-    for (const sys of visibleSystems) {
-      const { manufacturer, consoleName } = splitSystemName(sys.name);
-      const list = map.get(manufacturer) ?? [];
-      list.push({ sys, consoleName });
-      map.set(manufacturer, list);
-    }
-    return Array.from(map.entries())
-      .sort(([a], [b]) => {
-        if (a === "Other") return 1;
-        if (b === "Other") return -1;
-        return a.localeCompare(b);
-      })
-      .map(([manufacturer, items]) => ({
-        manufacturer,
-        items: items.sort((a, b) =>
-          a.consoleName.localeCompare(b.consoleName)
-        ),
-      }));
-  })();
 
   return (
     <aside
@@ -250,13 +91,13 @@ export function Sidebar({
         <div className="space-y-1">
           <NavButton
             active={activeTab.kind === "overview"}
-            onClick={() => onSelectTab({ kind: "overview" })}
+            onClick={() => setActiveTab({ kind: "overview" })}
             icon={<LayoutDashboard className="w-4 h-4" />}
             label="Overview"
           />
           <NavButton
             active={activeTab.kind === "missing"}
-            onClick={() => onSelectTab({ kind: "missing" })}
+            onClick={() => setActiveTab({ kind: "missing" })}
             icon={<ListTodo className="w-4 h-4" />}
             label="What I Need"
             badge={totalMissing > 0 ? totalMissing.toLocaleString() : undefined}
@@ -274,7 +115,10 @@ export function Sidebar({
             >
               {populatedExtraCats.length > 0 ? (
                 <button
-                  onClick={() => setExtrasExpanded(!isExtrasExpanded)}
+                  onClick={() => {
+                    ensureExtrasLoaded();
+                    setExtrasExpanded(!isExtrasExpanded);
+                  }}
                   className="p-1.5 pl-2 text-zinc-500 hover:text-zinc-300 cursor-pointer shrink-0"
                   title={isExtrasExpanded ? "Collapse" : "Expand"}
                 >
@@ -290,8 +134,9 @@ export function Sidebar({
 
               <button
                 onClick={() => {
+                  ensureExtrasLoaded();
                   setExtrasExpanded(true);
-                  onSelectTab({ kind: "extras", category: "all" });
+                  setActiveTab({ kind: "extras", category: "all" });
                 }}
                 className="flex-1 min-w-0 py-2 pr-2.5 text-left text-xs font-medium flex items-center justify-between gap-2 cursor-pointer"
               >
@@ -311,14 +156,11 @@ export function Sidebar({
               <div className="ml-5 pl-2.5 border-l border-zinc-800/80 space-y-0.5 py-0.5">
                 {populatedExtraCats.map((cat) => {
                   const count = extraCounts[cat.key] ?? 0;
-                  const isCatActive =
-                    isExtrasSelected && activeTab.category === cat.key;
+                  const isCatActive = isExtrasSelected && activeTab.category === cat.key;
                   return (
                     <button
                       key={cat.key}
-                      onClick={() =>
-                        onSelectTab({ kind: "extras", category: cat.key })
-                      }
+                      onClick={() => setActiveTab({ kind: "extras", category: cat.key })}
                       className={`w-full px-2 py-1.5 rounded-md text-[11px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                         isCatActive
                           ? "bg-indigo-500/15 text-indigo-300 font-medium"
@@ -358,18 +200,10 @@ export function Sidebar({
             <div className="space-y-1.5">
               {manufacturerGroups.map(({ manufacturer, items }) => {
                 const hasSelectedSystem =
-                  activeTab.kind === "system" &&
-                  items.some((i) => i.sys.id === activeTab.systemId);
-                const isMfgExpanded =
-                  expandedMfgs[manufacturer] ?? hasSelectedSystem;
-                const mfgTotal = items.reduce(
-                  (acc, i) => acc + i.sys.totalRoms,
-                  0
-                );
-                const mfgHave = items.reduce(
-                  (acc, i) => acc + i.sys.haveCount,
-                  0
-                );
+                  activeTab.kind === "system" && items.some((i) => i.sys.id === activeTab.systemId);
+                const isMfgExpanded = expandedMfgs[manufacturer] ?? hasSelectedSystem;
+                const mfgTotal = items.reduce((acc, i) => acc + i.sys.totalRoms, 0);
+                const mfgHave = items.reduce((acc, i) => acc + i.sys.haveCount, 0);
                 const mfgPct = formatPercent(mfgHave, mfgTotal, 1);
 
                 return (
@@ -393,12 +227,8 @@ export function Sidebar({
                         ) : (
                           <Folder className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                         )}
-                        <span className="font-semibold truncate">
-                          {manufacturer}
-                        </span>
-                        <span className="text-[10px] text-zinc-500 shrink-0">
-                          ({items.length})
-                        </span>
+                        <span className="font-semibold truncate">{manufacturer}</span>
+                        <span className="text-[10px] text-zinc-500 shrink-0">({items.length})</span>
                       </span>
                       <span
                         className={`text-[10px] tabular-nums font-medium shrink-0 ${getPercentColorClass(
@@ -413,21 +243,14 @@ export function Sidebar({
                     {isMfgExpanded && (
                       <div className="ml-3.5 pl-2 border-l border-zinc-800/80 space-y-0.5">
                         {items.map(({ sys, consoleName }) => {
-                          const pctStr = formatPercent(
-                            sys.haveCount,
-                            sys.totalRoms,
-                            2
-                          );
+                          const pctStr = formatPercent(sys.haveCount, sys.totalRoms, 2);
                           const isSelectedSystem =
-                            activeTab.kind === "system" &&
-                            activeTab.systemId === sys.id;
+                            activeTab.kind === "system" && activeTab.systemId === sys.id;
                           const isAllActive =
                             isSelectedSystem &&
-                            (!activeTab.subcategory ||
-                              activeTab.subcategory === "all");
+                            (!activeTab.subcategory || activeTab.subcategory === "all");
                           const hasSubs = sys.subcategories.length > 0;
-                          const isExpanded =
-                            expandedIds[sys.id] ?? isSelectedSystem;
+                          const isExpanded = expandedIds[sys.id] ?? isSelectedSystem;
 
                           return (
                             <div key={sys.id} className="space-y-0.5">
@@ -462,7 +285,7 @@ export function Sidebar({
                                       ...prev,
                                       [sys.id]: true,
                                     }));
-                                    onSelectTab({
+                                    setActiveTab({
                                       kind: "system",
                                       systemId: sys.id,
                                       subcategory: "all",
@@ -472,10 +295,7 @@ export function Sidebar({
                                 >
                                   <div className="min-w-0 flex items-center gap-1.5">
                                     <HardDrive className="w-3 h-3 shrink-0 text-zinc-500" />
-                                    <span
-                                      className="text-xs font-medium truncate"
-                                      title={sys.name}
-                                    >
+                                    <span className="text-xs font-medium truncate" title={sys.name}>
                                       {consoleName}
                                     </span>
                                   </div>
@@ -494,8 +314,7 @@ export function Sidebar({
                                 <div className="ml-4 pl-2 border-l border-zinc-800/80 space-y-0.5 py-0.5">
                                   {sys.subcategories.map((sub) => {
                                     const isSubActive =
-                                      isSelectedSystem &&
-                                      activeTab.subcategory === sub.key;
+                                      isSelectedSystem && activeTab.subcategory === sub.key;
                                     const subPctStr = formatPercent(
                                       sub.haveCount,
                                       sub.totalRoms,
@@ -505,7 +324,7 @@ export function Sidebar({
                                       <button
                                         key={sub.key}
                                         onClick={() =>
-                                          onSelectTab({
+                                          setActiveTab({
                                             kind: "system",
                                             systemId: sys.id,
                                             subcategory: sub.key,
@@ -519,9 +338,7 @@ export function Sidebar({
                                       >
                                         <span className="flex items-center gap-1.5 min-w-0 truncate">
                                           <Globe className="w-3 h-3 shrink-0 text-zinc-500" />
-                                          <span className="truncate">
-                                            {sub.label}
-                                          </span>
+                                          <span className="truncate">{sub.label}</span>
                                         </span>
                                         <span className="flex items-center gap-1.5 shrink-0 tabular-nums">
                                           <span className="text-[10px] text-zinc-500">
@@ -558,13 +375,13 @@ export function Sidebar({
       <div className="p-3 border-t border-zinc-800/80 space-y-1">
         <NavButton
           active={false}
-          onClick={onOpenActivity}
+          onClick={() => setActivityOpen(true)}
           icon={<History className="w-4 h-4" />}
           label="Recent Activity"
         />
         <NavButton
           active={activeTab.kind === "settings"}
-          onClick={() => onSelectTab({ kind: "settings" })}
+          onClick={() => setActiveTab({ kind: "settings" })}
           icon={<Settings className="w-4 h-4" />}
           label="Settings & Tools"
         />
@@ -595,7 +412,7 @@ function NavButton({
 }: {
   active: boolean;
   onClick: () => void;
-  icon: React.ReactNode;
+  icon: ReactNode;
   label: string;
   badge?: string;
   badgeTone?: "amber" | "zinc";
@@ -616,9 +433,7 @@ function NavButton({
       {badge && (
         <span
           className={`px-1.5 py-0.5 rounded-md text-[10px] tabular-nums font-semibold ${
-            badgeTone === "amber"
-              ? "bg-amber-500/15 text-amber-300"
-              : "bg-zinc-800 text-zinc-400"
+            badgeTone === "amber" ? "bg-amber-500/15 text-amber-300" : "bg-zinc-800 text-zinc-400"
           }`}
         >
           {badge}

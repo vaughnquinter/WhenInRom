@@ -16,21 +16,16 @@ export function buildSystemMissingExport(
   systemName: string,
   roms: RomEntryView[]
 ): MissingExportPayload {
-  const lines = roms.map(
-    (r) => `${r.gameName}\t${r.romName}\t${r.crc ?? ""}\t${r.sha1 ?? ""}`
-  );
+  const lines = roms.map((r) => `${r.gameName}\t${r.romName}\t${r.crc ?? ""}\t${r.sha1 ?? ""}`);
   return {
     defaultFileName: `${sanitizeExportFilename(systemName)}_missing.txt`,
     content: lines.join("\n"),
   };
 }
 
-export function buildAllMissingExport(
-  roms: RomEntryView[]
-): MissingExportPayload {
+export function buildAllMissingExport(roms: RomEntryView[]): MissingExportPayload {
   const lines = roms.map(
-    (r) =>
-      `[${r.systemName}] ${r.gameName} | CRC:${r.crc ?? ""} | SHA1:${r.sha1 ?? ""}`
+    (r) => `[${r.systemName}] ${r.gameName} | CRC:${r.crc ?? ""} | SHA1:${r.sha1 ?? ""}`
   );
   return {
     defaultFileName: "wheninrom_missing_list.txt",

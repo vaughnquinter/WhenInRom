@@ -1,6 +1,6 @@
 # WhenInRom — Architecture Audit & Modernization Plan
 
-> **Status:** In Progress — Phase 3 Complete (awaiting Phase 4 approval).  
+> **Status:** In Progress — Phase 4 Complete (awaiting Phase 5 approval).  
 > **Scope:** Full-stack audit of Frontend (`src/`, Vite, TypeScript), Backend (`src-tauri/`, Rust, SQLite), and Portable Windows Build Pipeline (`data/`, `build-portable.ps1`, `run-dev.ps1`, `WebView2Loader.dll`).
 
 ---
@@ -342,29 +342,30 @@ Each phase ends in a green, testable state with zero regressions to existing fun
 **Goal:** Break down `App.tsx`, `SystemDetail.tsx`, `Sidebar.tsx`, `SettingsView.tsx`, and `Overview.tsx` into focused modules; eliminate prop drilling, StrictMode bugs, un-debounced searches, and unhandled rejections.
 
 - **Create:**
-  - `src/state/AppContext.tsx` — Context provider for `systems`, `systemsLoading`, `showEmptyFolders`, `oneG1rEnabled`, `refreshKey`, `activeTab`, `error`, and toast dispatch.
-  - `src/state/useCollectionActions.ts` — Clean async handlers for import, scan, refresh, delete, discover, and settings toggles (fixing the StrictMode `setState`-updater IPC bug in `handleToggleShowEmpty`, and showing an info toast rather than a red error banner when `AppError.code === "CANCELLED"`).
-  - `src/state/useFileOpModal.ts` — Encapsulates `FileOpModal` state and `try/catch`-wrapped confirm execution.
-  - `src/state/useDropIngest.ts` — Encapsulates `onWindowDragDrop` + `onIngestProgress` + ingest result state.
-  - `src/state/useToasts.ts` — Toast queue with proper timeout cleanup on unmount.
-  - `src/components/common/Badges.tsx` — Shared `StatusBadge`, `ClassificationBadge`, `FilterPill`.
-  - `src/components/overview/{OverviewHero,SystemCard}.tsx` — Extracted from `Overview.tsx`.
-  - `src/components/system-detail/{SystemHeader,RomTable}.tsx` — Extracted from `SystemDetail.tsx`.
-  - `src/components/settings/{DatManagementSection,OrganizerSection,GeneralPathsSection,IntegrationsSection}.tsx` — Extracted from `SettingsView.tsx` (fixes clobbered form edits on toggle changes).
+  - [x] `src/state/{context.ts,AppContext.tsx}` — Context provider for `systems`, `systemsLoading`, `showEmptyFolders`, `oneG1rEnabled`, `refreshKey`, `activeTab`, `error`, and toast dispatch.
+  - [x] `src/state/useCollectionActions.ts` — Clean async handlers for import, scan, refresh, delete, discover, and settings toggles (fixing the StrictMode `setState`-updater IPC bug in `handleToggleShowEmpty`, and showing an info toast rather than a red error banner when `AppError.code === "CANCELLED"`).
+  - [x] `src/state/useFileOpModal.ts` — Encapsulates `FileOpModal` state and `try/catch`-wrapped confirm execution.
+  - [x] `src/state/useDropIngest.ts` — Encapsulates `onWindowDragDrop` + `onIngestProgress` + ingest result state.
+  - [x] `src/state/useToasts.ts` — Toast queue with proper timeout cleanup on unmount.
+  - [x] `src/components/common/Badges.tsx` — Shared `StatusBadge`, `ClassificationBadge`, `FilterPill`.
+  - [x] `src/components/overview/{OverviewHero,SystemCard}.tsx` — Extracted from `Overview.tsx`.
+  - [x] `src/components/system-detail/{SystemHeader,RomTable}.tsx` — Extracted from `SystemDetail.tsx`.
+  - [x] `src/components/settings/{DatManagementSection,OrganizerSection,GeneralPathsSection,IntegrationsSection}.tsx` — Extracted from `SettingsView.tsx` (fixes clobbered form edits on toggle changes).
 - **Modify / Move:**
-  - `src/App.tsx` — Reduce from 885 LOC to ~120 LOC shell; stop eagerly calling `getExtras()` on every `refreshKey` when Extras view isn't mounted (instead fetch lightweight counts or load on demand/invalidation).
-  - Move & refactor `Titlebar.tsx`, `Sidebar.tsx` -> `src/components/layout/` (`Titlebar` uses `src/api/window.ts`; `Sidebar` memoizes `manufacturerGroups` & uses `useSidebarResize`).
-  - Move & refactor `Overview.tsx` -> `src/components/overview/Overview.tsx`.
-  - Move & refactor `SystemDetail.tsx` -> `src/components/system-detail/SystemDetail.tsx` (add 200ms debounced search, `.catch()` + inline error banner, safe clipboard/reveal helpers, virtualizer `resetKey`, accept optional `initialSearch` from QuickJump).
-  - Move & refactor `MissingTracker.tsx` -> `src/components/missing/MissingTracker.tsx` (add 200ms debounced search, `.catch()` + error banner, virtualizer `resetKey`).
-  - Move & refactor `ExtrasView.tsx` -> `src/components/extras/ExtrasView.tsx` (memoized counts/filtering, safe reveal error handling).
-  - Move & refactor `SettingsView.tsx` -> `src/components/settings/SettingsView.tsx` (dirty-state-safe settings form, `.catch()` error handling).
-  - Move `ConfirmModal.tsx`, `ContextMenu.tsx`, `ErrorBoundary.tsx`, `ToastContainer.tsx` -> `src/components/common/`.
-  - Move & harden `ActivityModal.tsx`, `DropIngestOverlay.tsx`, `FileOpModal.tsx`, `PreloadModal.tsx`, `QuickJumpModal.tsx` -> `src/components/modals/` (add loading/error states and `try/catch`; QuickJump ROM selection passes `initialSearch` into `SystemDetail`).
+  - [x] `src/App.tsx` — Reduce from 885 LOC to ~135 LOC shell; stop eagerly calling `getExtras()` on every `refreshKey` when Extras view isn't mounted (instead fetch on demand when opening/expanding Extras or when active).
+  - [x] Move & refactor `Titlebar.tsx`, `Sidebar.tsx` -> `src/components/layout/` (`Titlebar` uses `src/api/window.ts`; `Sidebar` memoizes `manufacturerGroups` & uses `useSidebarResize`).
+  - [x] Move & refactor `Overview.tsx` -> `src/components/overview/Overview.tsx`.
+  - [x] Move & refactor `SystemDetail.tsx` -> `src/components/system-detail/SystemDetail.tsx` (add 200ms debounced search, `.catch()` + inline error banner, safe clipboard/reveal helpers, virtualizer `resetKey`, accept optional `initialSearch` from QuickJump).
+  - [x] Move & refactor `MissingTracker.tsx` -> `src/components/missing/MissingTracker.tsx` (add 200ms debounced search, `.catch()` + error banner, virtualizer `resetKey`).
+  - [x] Move & refactor `ExtrasView.tsx` -> `src/components/extras/ExtrasView.tsx` (memoized counts/filtering, safe reveal error handling).
+  - [x] Move & refactor `SettingsView.tsx` -> `src/components/settings/SettingsView.tsx` (dirty-state-safe settings form, `.catch()` error handling).
+  - [x] Move `ConfirmModal.tsx`, `ContextMenu.tsx`, `ErrorBoundary.tsx`, `ToastContainer.tsx` -> `src/components/common/`.
+  - [x] Move & harden `ActivityModal.tsx`, `DropIngestOverlay.tsx`, `FileOpModal.tsx`, `PreloadModal.tsx`, `QuickJumpModal.tsx` -> `src/components/modals/` (add loading/error states and `try/catch`; QuickJump ROM selection passes `initialSearch` into `SystemDetail`).
+  - [x] Re-enable `react-hooks/set-state-in-effect` and `react-hooks/refs` in `eslint.config.js`.
 - **Delete:**
-  - `src/api.ts` (replaced by `src/api/*` + `src/domain/formatters.ts`)
-  - `src/types.ts` (replaced by `src/types/*`)
-  - Old flat component paths in `src/components/*.tsx` after moving to subfolders.
+  - [x] `src/api.ts` (replaced by `src/api/*` + `src/domain/formatters.ts`)
+  - [x] `src/types.ts` (replaced by `src/types/*`)
+  - [x] Old flat component paths in `src/components/*.tsx` after moving to subfolders.
 - **Verification Gate:** `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, and `npm run build` all pass; zero `@tauri-apps/*` imports exist outside `src/api/`.
 
 ---

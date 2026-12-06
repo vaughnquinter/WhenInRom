@@ -21,9 +21,7 @@ export const EXTRA_FILTER_OPTIONS: readonly { key: string; label: string }[] = [
   ...EXTRA_CATEGORIES,
 ];
 
-export function countExtrasByClassification(
-  extras: ExtraFileView[]
-): Record<string, number> {
+export function countExtrasByClassification(extras: ExtraFileView[]): Record<string, number> {
   return extras.reduce<Record<string, number>>((acc, ex) => {
     acc[ex.classification] = (acc[ex.classification] ?? 0) + 1;
     return acc;

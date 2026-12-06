@@ -19,9 +19,6 @@ export default tseslint.config(
     },
     rules: {
       ...reactHooks.configs.recommended.rules,
-      // TODO(Phase 4): Re-enable when monolithic components are refactored
-      "react-hooks/set-state-in-effect": "off",
-      "react-hooks/refs": "off",
       "react-refresh/only-export-components": ["warn", { allowConstantExport: true }],
       "@typescript-eslint/no-unused-vars": [
         "error",

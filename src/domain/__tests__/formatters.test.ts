@@ -52,12 +52,8 @@ describe("getPercentColorClass", () => {
 describe("formatTailPath", () => {
   it("keeps short paths intact and truncates deeper paths with original separator", () => {
     expect(formatTailPath("C:\\ROMs\\SNES", 3)).toBe("C:\\ROMs\\SNES");
-    expect(formatTailPath("D:\\Games\\Retro\\Nintendo\\SNES", 3)).toBe(
-      "...Retro\\Nintendo\\SNES"
-    );
-    expect(formatTailPath("/mnt/storage/roms/nintendo/snes", 2)).toBe(
-      "...nintendo/snes"
-    );
+    expect(formatTailPath("D:\\Games\\Retro\\Nintendo\\SNES", 3)).toBe("...Retro\\Nintendo\\SNES");
+    expect(formatTailPath("/mnt/storage/roms/nintendo/snes", 2)).toBe("...nintendo/snes");
   });
 });
 

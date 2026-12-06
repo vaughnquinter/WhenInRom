@@ -1,12 +1,6 @@
 export type RomStatus = "have" | "missing" | "bad_hash";
 
-export type RomClassification =
-  | "retail"
-  | "bios"
-  | "prototype"
-  | "hack"
-  | "homebrew"
-  | "revision";
+export type RomClassification = "retail" | "bios" | "prototype" | "hack" | "homebrew" | "revision";
 
 export type ExtraClassification =
   | "wrong_system"

@@ -22,10 +22,7 @@ export function useLocalStorageState<T>(
   const setPersistedState = useCallback(
     (updater: T | ((prev: T) => T)) => {
       setState((prev) => {
-        const next =
-          typeof updater === "function"
-            ? (updater as (current: T) => T)(prev)
-            : updater;
+        const next = typeof updater === "function" ? (updater as (current: T) => T)(prev) : updater;
         try {
           localStorage.setItem(storageKey, JSON.stringify(next));
         } catch {

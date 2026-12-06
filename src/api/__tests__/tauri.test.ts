@@ -22,9 +22,7 @@ describe("parseAppError", () => {
   });
 
   it("normalizes unknown structured error codes to UNKNOWN while preserving message", () => {
-    expect(
-      parseAppError({ code: "FUTURE_CODE", message: "Something broke" })
-    ).toEqual({
+    expect(parseAppError({ code: "FUTURE_CODE", message: "Something broke" })).toEqual({
       code: "UNKNOWN",
       message: "Something broke",
     });
@@ -32,20 +30,14 @@ describe("parseAppError", () => {
 
   it("parses JSON-serialized structured errors, Error instances, and strings", () => {
     expect(
-      parseAppError(
-        JSON.stringify({ code: "CANCELLED", message: "Scan cancelled by user." })
-      )
+      parseAppError(JSON.stringify({ code: "CANCELLED", message: "Scan cancelled by user." }))
     ).toEqual({
       code: "CANCELLED",
       message: "Scan cancelled by user.",
     });
 
-    expect(
-      isCancelledError({ code: "CANCELLED", message: "Cancelled." })
-    ).toBe(true);
-    expect(isCancelledError({ code: "IO_ERROR", message: "Disk full" })).toBe(
-      false
-    );
+    expect(isCancelledError({ code: "CANCELLED", message: "Cancelled." })).toBe(true);
+    expect(isCancelledError({ code: "IO_ERROR", message: "Disk full" })).toBe(false);
 
     expect(parseAppError(new Error("Boom"))).toEqual({
       code: "UNKNOWN",

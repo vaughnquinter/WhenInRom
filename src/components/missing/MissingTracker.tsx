@@ -1,89 +1,118 @@
-import { useEffect, useState } from "react";
-import { Download, Search, Copy, Check, ExternalLink, CheckCircle2 } from "lucide-react";
-import { api, formatBytes } from "../api";
-import { parseAppError } from "../api/tauri";
-import { buildAllMissingExport, saveTextExport } from "../domain/exporters";
-import type { RomEntryView } from "../types";
-import { StatusBadge } from "./SystemDetail";
-import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
-import { useVirtualRows } from "../hooks/useVirtualRows";
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Copy,
+  Download,
+  ExternalLink,
+  Search,
+} from "lucide-react";
+import { parseAppError, tauriApi } from "../../api/tauri";
+import { buildAllMissingExport, saveTextExport } from "../../domain/exporters";
+import { formatBytes } from "../../domain/formatters";
+import { useDebouncedValue } from "../../hooks/useDebouncedValue";
+import { useVirtualRows } from "../../hooks/useVirtualRows";
+import { useAppContext } from "../../state/context";
+import type { RomEntryView } from "../../types";
+import { StatusBadge } from "../common/Badges";
+import { ContextMenu, type ContextMenuItem } from "../common/ContextMenu";
 
-const REGIONS = [
-  "all",
-  "USA",
-  "Europe",
-  "Japan",
-  "World",
-  "Other Regions",
-];
+const REGIONS = ["all", "USA", "Europe", "Japan", "World", "Other Regions"];
 
-export function MissingTracker({
-  refreshKey,
-  onOpenSystem,
-  onNotify,
-}: {
-  refreshKey: number;
-  onOpenSystem?: (systemId: number) => void;
-  onNotify?: (message: string) => void;
-}) {
-  const [roms, setRoms] = useState<RomEntryView[]>([]);
+export function MissingTracker() {
+  const { refreshKey, setActiveTab, handleCopyText, pushToast } = useAppContext();
+
+  const [search, setSearch] = useState("");
+  const [region, setRegion] = useState("all");
+  const [rowLimit, setRowLimit] = useState<number | null>(500);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{
     x: number;
     y: number;
     rom: RomEntryView;
   } | null>(null);
-  const { scrollRef, startIdx, endIdx, topPad, bottomPad } = useVirtualRows({
-    totalCount: roms.length,
-    rowHeight: 46,
-  });
-  const visibleRoms = roms.slice(startIdx, endIdx);
-  const [search, setSearch] = useState("");
-  const [region, setRegion] = useState("all");
-  const [rowLimit, setRowLimit] = useState<number | null>(500);
-  const [loading, setLoading] = useState(false);
-  const [copiedId, setCopiedId] = useState<number | null>(null);
-  const hasFilters = search.trim().length > 0 || region !== "all";
+  const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    setRowLimit(500);
-  }, [search, region, refreshKey]);
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const debouncedSearch = useDebouncedValue(search, 200);
+  const requestKey = `${refreshKey}|${region}|${debouncedSearch}|${rowLimit ?? "all"}`;
+  const filterResetKey = `${refreshKey}|${region}|${debouncedSearch}`;
+
+  const [fetchState, setFetchState] = useState<{
+    key: string;
+    roms: RomEntryView[];
+    error: string | null;
+  }>({
+    key: "",
+    roms: [],
+    error: null,
+  });
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
-    api
-      .getAllMissingRoms(search, region, rowLimit)
+    tauriApi
+      .getAllMissingRoms(debouncedSearch, region, rowLimit)
       .then((data) => {
-        if (!cancelled) setRoms(data);
+        if (!cancelled) {
+          setFetchState({ key: requestKey, roms: data, error: null });
+        }
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+      .catch((e) => {
+        if (!cancelled) {
+          setFetchState((prev) => ({
+            key: requestKey,
+            roms: prev.roms,
+            error: parseAppError(e).message,
+          }));
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [search, region, refreshKey, rowLimit]);
+  }, [debouncedSearch, region, rowLimit, requestKey]);
+
+  const loading = fetchState.key !== requestKey;
+  const roms = fetchState.roms;
+  const fetchError = fetchState.error;
+  const hasFilters = search.trim().length > 0 || region !== "all";
+
+  const { scrollRef, startIdx, endIdx, topPad, bottomPad } = useVirtualRows({
+    totalCount: roms.length,
+    rowHeight: 46,
+    resetKey: filterResetKey,
+  });
+  const visibleRoms = roms.slice(startIdx, endIdx);
 
   const handleCopy = (id: number, text: string) => {
-    navigator.clipboard.writeText(text);
+    void handleCopyText(text);
     setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1500);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedId(null);
+    }, 1500);
   };
 
   const handleExport = async () => {
     try {
-      const allMissing = await api.getAllMissingRoms(search, region, null);
+      const allMissing = await tauriApi.getAllMissingRoms(debouncedSearch, region, null);
       const { defaultFileName, content } = buildAllMissingExport(allMissing);
-      const savedPath = await saveTextExport(
-        defaultFileName,
-        content,
-        "Export Missing ROMs"
-      );
+      const savedPath = await saveTextExport(defaultFileName, content, "Export Missing ROMs");
       if (savedPath) {
-        onNotify?.(`Exported ${allMissing.length.toLocaleString()} missing ROMs.`);
+        pushToast(`Exported ${allMissing.length.toLocaleString()} missing ROMs.`, "info");
       }
     } catch (e) {
-      onNotify?.(parseAppError(e).message);
+      pushToast(parseAppError(e).message, "error");
     }
   };
 
@@ -91,9 +120,7 @@ export function MissingTracker({
     <div className="h-full flex flex-col">
       <div className="px-8 py-6 border-b border-zinc-800/80 bg-zinc-950/60 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold tracking-tight text-zinc-100">
-            What I Need
-          </h2>
+          <h2 className="text-xl font-semibold tracking-tight text-zinc-100">What I Need</h2>
           <p className="text-xs text-zinc-400 mt-0.5">
             Missing and mismatched ROMs across all imported systems
           </p>
@@ -102,7 +129,10 @@ export function MissingTracker({
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={region}
-            onChange={(e) => setRegion(e.target.value)}
+            onChange={(e) => {
+              setRegion(e.target.value);
+              setRowLimit(500);
+            }}
             className="px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200 focus:outline-none focus:border-indigo-500"
           >
             {REGIONS.map((r) => (
@@ -117,14 +147,17 @@ export function MissingTracker({
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setRowLimit(500);
+              }}
               placeholder="Filter by game or system..."
               className="pl-8 pr-3 py-1.5 w-64 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500"
             />
           </div>
 
           <button
-            onClick={handleExport}
+            onClick={() => void handleExport()}
             disabled={roms.length === 0}
             className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-xs font-medium text-zinc-200 flex items-center gap-1.5 transition-colors cursor-pointer"
           >
@@ -133,6 +166,13 @@ export function MissingTracker({
           </button>
         </div>
       </div>
+
+      {fetchError && (
+        <div className="px-6 py-2 bg-rose-950/70 border-b border-rose-800/60 text-rose-200 text-xs flex items-center gap-2">
+          <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+          <span>Failed to load missing ROMs: {fetchError}</span>
+        </div>
+      )}
 
       <div ref={scrollRef} className="flex-1 overflow-auto">
         <table className="w-full text-left border-collapse">
@@ -166,6 +206,7 @@ export function MissingTracker({
                         onClick={() => {
                           setSearch("");
                           setRegion("all");
+                          setRowLimit(500);
                         }}
                         className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-300 transition-colors cursor-pointer"
                       >
@@ -175,9 +216,7 @@ export function MissingTracker({
                   ) : (
                     <div className="inline-flex flex-col items-center gap-2">
                       <CheckCircle2 className="w-7 h-7 text-emerald-400" />
-                      <p className="text-sm font-medium text-zinc-200">
-                        Nothing Missing!
-                      </p>
+                      <p className="text-sm font-medium text-zinc-200">Nothing Missing!</p>
                       <p className="text-xs text-zinc-500">
                         Every ROM in your tracked systems is verified.
                       </p>
@@ -193,47 +232,47 @@ export function MissingTracker({
                   </tr>
                 )}
                 {visibleRoms.map((rom) => (
-                <tr
-                  key={rom.id}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setCtxMenu({ x: e.clientX, y: e.clientY, rom });
-                  }}
-                  className="hover:bg-zinc-900/50 transition-colors"
-                >
-                  <td className="py-2.5 pl-8 pr-4">
-                    <StatusBadge status={rom.status} />
-                  </td>
-                  <td className="py-2.5 px-4 text-zinc-400 truncate max-w-[220px]">
-                    {rom.systemName}
-                  </td>
-                  <td className="py-2.5 px-4 font-medium text-zinc-100">
-                    <button
-                      onClick={() => handleCopy(rom.id, rom.gameName)}
-                      className="text-left hover:text-indigo-400 inline-flex items-center gap-1.5 cursor-pointer"
-                      title="Copy game name"
-                    >
-                      {rom.gameName}
-                      {copiedId === rom.id ? (
-                        <Check className="w-3 h-3 text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3 h-3 opacity-30" />
-                      )}
-                    </button>
-                  </td>
-                  <td className="py-2.5 px-4">
-                    <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-300">
-                      {rom.region}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-4 text-right tabular-nums text-zinc-400">
-                    {formatBytes(rom.size)}
-                  </td>
-                  <td className="py-2.5 pl-4 pr-8 font-mono text-[11px] text-zinc-400">
-                    {rom.crc ? rom.crc.toUpperCase() : "—"}
-                  </td>
-                </tr>
-              ))}
+                  <tr
+                    key={rom.id}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setCtxMenu({ x: e.clientX, y: e.clientY, rom });
+                    }}
+                    className="hover:bg-zinc-900/50 transition-colors"
+                  >
+                    <td className="py-2.5 pl-8 pr-4">
+                      <StatusBadge status={rom.status} />
+                    </td>
+                    <td className="py-2.5 px-4 text-zinc-400 truncate max-w-[220px]">
+                      {rom.systemName}
+                    </td>
+                    <td className="py-2.5 px-4 font-medium text-zinc-100">
+                      <button
+                        onClick={() => handleCopy(rom.id, rom.gameName)}
+                        className="text-left hover:text-indigo-400 inline-flex items-center gap-1.5 cursor-pointer"
+                        title="Copy game name"
+                      >
+                        {rom.gameName}
+                        {copiedId === rom.id ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3 opacity-30" />
+                        )}
+                      </button>
+                    </td>
+                    <td className="py-2.5 px-4">
+                      <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-300">
+                        {rom.region}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4 text-right tabular-nums text-zinc-400">
+                      {formatBytes(rom.size)}
+                    </td>
+                    <td className="py-2.5 pl-4 pr-8 font-mono text-[11px] text-zinc-400">
+                      {rom.crc ? rom.crc.toUpperCase() : "—"}
+                    </td>
+                  </tr>
+                ))}
                 {bottomPad > 0 && (
                   <tr style={{ height: bottomPad }} aria-hidden="true">
                     <td colSpan={6} />
@@ -268,43 +307,32 @@ export function MissingTracker({
         items={
           ctxMenu
             ? ([
-                ...(onOpenSystem
-                  ? [
-                      {
-                        label: `Open ${ctxMenu.rom.systemName}`,
-                        icon: <ExternalLink className="w-3.5 h-3.5" />,
-                        onClick: () => onOpenSystem(ctxMenu.rom.systemId),
-                      },
-                    ]
-                  : []),
+                {
+                  label: `Open ${ctxMenu.rom.systemName}`,
+                  icon: <ExternalLink className="w-3.5 h-3.5" />,
+                  onClick: () =>
+                    setActiveTab({
+                      kind: "system",
+                      systemId: ctxMenu.rom.systemId,
+                    }),
+                },
                 {
                   label: "Copy Game Name",
                   icon: <Copy className="w-3.5 h-3.5" />,
-                  dividerBefore: Boolean(onOpenSystem),
-                  onClick: () => {
-                    navigator.clipboard.writeText(ctxMenu.rom.gameName);
-                    onNotify?.("Copied game name to clipboard.");
-                  },
+                  dividerBefore: true,
+                  onClick: () => void handleCopyText(ctxMenu.rom.gameName, "game name"),
                 },
                 {
                   label: "Copy ROM Filename",
                   icon: <Copy className="w-3.5 h-3.5" />,
-                  onClick: () => {
-                    navigator.clipboard.writeText(ctxMenu.rom.romName);
-                    onNotify?.("Copied ROM filename to clipboard.");
-                  },
+                  onClick: () => void handleCopyText(ctxMenu.rom.romName, "ROM filename"),
                 },
                 ...(ctxMenu.rom.crc
                   ? [
                       {
                         label: "Copy CRC32",
                         icon: <Copy className="w-3.5 h-3.5" />,
-                        onClick: () => {
-                          navigator.clipboard.writeText(
-                            ctxMenu.rom.crc!.toUpperCase()
-                          );
-                          onNotify?.("Copied CRC32 to clipboard.");
-                        },
+                        onClick: () => void handleCopyText(ctxMenu.rom.crc!.toUpperCase(), "CRC32"),
                       },
                     ]
                   : []),
@@ -313,12 +341,7 @@ export function MissingTracker({
                       {
                         label: "Copy SHA1",
                         icon: <Copy className="w-3.5 h-3.5" />,
-                        onClick: () => {
-                          navigator.clipboard.writeText(
-                            ctxMenu.rom.sha1!.toUpperCase()
-                          );
-                          onNotify?.("Copied SHA1 to clipboard.");
-                        },
+                        onClick: () => void handleCopyText(ctxMenu.rom.sha1!.toUpperCase(), "SHA1"),
                       },
                     ]
                   : []),

@@ -51,9 +51,7 @@ describe("exporters", () => {
   });
 
   it("sanitizes system names for default filenames", () => {
-    expect(sanitizeExportFilename("Nintendo - SNES (Redump)")).toBe(
-      "Nintendo_-_SNES__Redump_"
-    );
+    expect(sanitizeExportFilename("Nintendo - SNES (Redump)")).toBe("Nintendo_-_SNES__Redump_");
     expect(sanitizeExportFilename("")).toBe("system");
   });
 
@@ -66,13 +64,9 @@ describe("exporters", () => {
   });
 
   it("builds multi-system missing export payload", () => {
-    const payload = buildAllMissingExport([
-      makeRom({ crc: null, sha1: null }),
-    ]);
+    const payload = buildAllMissingExport([makeRom({ crc: null, sha1: null })]);
     expect(payload.defaultFileName).toBe("wheninrom_missing_list.txt");
-    expect(payload.content).toBe(
-      "[Nintendo - SNES] Super Mario World (USA) | CRC: | SHA1:"
-    );
+    expect(payload.content).toBe("[Nintendo - SNES] Super Mario World (USA) | CRC: | SHA1:");
   });
 
   it("uses native save dialog and write_export_file inside Tauri runtime", async () => {

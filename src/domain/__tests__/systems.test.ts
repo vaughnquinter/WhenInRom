@@ -85,10 +85,7 @@ describe("filterVisibleSystems", () => {
 
   it("returns all systems when showEmptyFolders is true", () => {
     expect(
-      filterVisibleSystems(
-        [populated, emptyLinked, unlinked, hasMatchedWithoutFlag],
-        true
-      )
+      filterVisibleSystems([populated, emptyLinked, unlinked, hasMatchedWithoutFlag], true)
     ).toHaveLength(4);
   });
 
@@ -110,15 +107,8 @@ describe("groupByManufacturer", () => {
       makeSystem({ id: 4, name: "Nintendo - Game Boy" }),
     ]);
 
-    expect(groups.map((g) => g.manufacturer)).toEqual([
-      "Nintendo",
-      "Sony",
-      "Other",
-    ]);
-    expect(groups[0]?.items.map((i) => i.consoleName)).toEqual([
-      "Game Boy",
-      "Super Nintendo",
-    ]);
+    expect(groups.map((g) => g.manufacturer)).toEqual(["Nintendo", "Sony", "Other"]);
+    expect(groups[0]?.items.map((i) => i.consoleName)).toEqual(["Game Boy", "Super Nintendo"]);
   });
 });
 
@@ -143,18 +133,10 @@ describe("sortSystems", () => {
   });
 
   it("filters by substring and sorts by name, pct, or total", () => {
-    expect(sortSystems([sysA, sysB, sysC], "name").map((s) => s.id)).toEqual([
-      2, 3, 1,
-    ]);
-    expect(sortSystems([sysA, sysB, sysC], "pct").map((s) => s.id)).toEqual([
-      2, 1, 3,
-    ]);
-    expect(sortSystems([sysA, sysB, sysC], "total").map((s) => s.id)).toEqual([
-      1, 2, 3,
-    ]);
-    expect(
-      sortSystems([sysA, sysB, sysC], "name", "sega").map((s) => s.id)
-    ).toEqual([1]);
+    expect(sortSystems([sysA, sysB, sysC], "name").map((s) => s.id)).toEqual([2, 3, 1]);
+    expect(sortSystems([sysA, sysB, sysC], "pct").map((s) => s.id)).toEqual([2, 1, 3]);
+    expect(sortSystems([sysA, sysB, sysC], "total").map((s) => s.id)).toEqual([1, 2, 3]);
+    expect(sortSystems([sysA, sysB, sysC], "name", "sega").map((s) => s.id)).toEqual([1]);
   });
 });
 
