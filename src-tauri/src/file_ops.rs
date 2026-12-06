@@ -970,7 +970,7 @@ pub fn ingest_dropped_paths(
 
     let total = files.len();
     let counter = AtomicUsize::new(0);
-    let seven_zip = settings.seven_zip_path.clone();
+    let seven_zip = crate::resolve_tool_path(&settings.seven_zip_path, &["7z.exe", "7za.exe"]);
 
     let inspected: Vec<(PathBuf, Vec<crate::scanner::ScannedCandidate>)> = files
         .par_iter()
@@ -979,7 +979,7 @@ pub fn ingest_dropped_paths(
                 return (path.clone(), Vec::new());
             }
             let idx = counter.fetch_add(1, Ordering::Relaxed) + 1;
-            if idx % 5 == 0 || idx == total {
+            if idx.is_multiple_of(5) || idx == total {
                 let _ = app.emit(
                     "ingest-progress",
                     IngestProgress {
@@ -1682,8 +1682,8 @@ mod tests {
 
     #[test]
     fn parses_cue_gdi_and_m3u_sidecars() {
-        let dir = std::env::temp_dir().join("romulation_sidecar_test");
-        let _ = fs::create_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
 
         let cue = dir.join("game.cue");
         fs::write(
@@ -1712,7 +1712,5 @@ mod tests {
             parse_m3u_referenced_files(&m3u),
             vec!["game (disc 1).cue".to_string(), "game (disc 2).cue".to_string()]
         );
-
-        let _ = fs::remove_dir_all(&dir);
     }
 }

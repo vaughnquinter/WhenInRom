@@ -33,14 +33,27 @@ pub struct ScannedCandidate {
     pub disc_title: Option<String>,
 }
 
+pub type ScanUpdateRow = (i64, String, Option<String>, Option<i64>, Option<String>);
+pub type ScanExtraRow = (
+    String,
+    String,
+    Option<String>,
+    i64,
+    Option<String>,
+    Option<String>,
+    String,
+);
+pub type ScanCacheEntry = (String, i64, i64, Vec<ScannedCandidate>);
 pub type ScanCacheMap = HashMap<String, (i64, i64, Vec<ScannedCandidate>)>;
+type DiscHeaderInfo = (Option<String>, Option<u8>, Option<u8>, Option<String>);
 
 pub struct ScanOutput {
-    pub updates: Vec<(i64, String, Option<String>, Option<i64>, Option<String>)>,
-    pub extras: Vec<(String, String, Option<String>, i64, Option<String>, Option<String>, String)>,
-    pub new_cache_entries: Vec<(String, i64, i64, Vec<ScannedCandidate>)>,
+    pub updates: Vec<ScanUpdateRow>,
+    pub extras: Vec<ScanExtraRow>,
+    pub new_cache_entries: Vec<ScanCacheEntry>,
 }
 
+#[allow(clippy::too_many_arguments)] // TODO(Phase 2): Replace with ScanRequest struct
 pub fn run_scan(
     app: &AppHandle,
     system_id: i64,
@@ -107,19 +120,16 @@ pub fn run_scan(
 
     let total = files.len();
     let counter = AtomicUsize::new(0);
-    let seven_zip = settings.seven_zip_path.clone();
+    let seven_zip = crate::resolve_tool_path(&settings.seven_zip_path, &["7z.exe", "7za.exe"]);
 
-    let per_file_results: Vec<(
-        Vec<ScannedCandidate>,
-        Option<(String, i64, i64, Vec<ScannedCandidate>)>,
-    )> = files
+    let per_file_results: Vec<(Vec<ScannedCandidate>, Option<ScanCacheEntry>)> = files
         .par_iter()
         .map(|path| {
             if cancel_flag.load(Ordering::Relaxed) {
                 return (Vec::new(), None);
             }
             let idx = counter.fetch_add(1, Ordering::Relaxed) + 1;
-            if idx % 10 == 0 || idx == total {
+            if idx.is_multiple_of(10) || idx == total {
                 let _ = app.emit(
                     "scan-progress",
                     ScanProgress {
@@ -533,12 +543,22 @@ impl SwappedHasher {
         if full_len > 0 {
             let mut out = vec![0u8; full_len];
             if word_size == 2 {
-                for (dst, src) in out.chunks_exact_mut(2).zip(rem[..full_len].chunks_exact(2)) {
+                for (dst, src) in out
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(rem[..full_len].as_chunks::<2>().0.iter())
+                {
                     dst[0] = src[1];
                     dst[1] = src[0];
                 }
             } else {
-                for (dst, src) in out.chunks_exact_mut(4).zip(rem[..full_len].chunks_exact(4)) {
+                for (dst, src) in out
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(rem[..full_len].as_chunks::<4>().0.iter())
+                {
                     dst[0] = src[3];
                     dst[1] = src[2];
                     dst[2] = src[1];
@@ -1027,14 +1047,12 @@ fn inspect_chd(path: &Path) -> Option<ScannedCandidate> {
     })
 }
 
-fn parse_gc_wii_disc_header(
-    h: &[u8],
-) -> Option<(Option<String>, Option<u8>, Option<u8>, Option<String>)> {
+fn parse_gc_wii_disc_header(h: &[u8]) -> Option<DiscHeaderInfo> {
     if h.len() < 0x60 {
         return None;
     }
-    let is_gc = &h[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D];
-    let is_wii = &h[0x18..0x1C] == [0x5D, 0x1C, 0x9E, 0xA3];
+    let is_gc = h[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D];
+    let is_wii = h[0x18..0x1C] == [0x5D, 0x1C, 0x9E, 0xA3];
     if !is_gc && !is_wii {
         return None;
     }
@@ -1423,22 +1441,18 @@ pub(crate) fn find_exact_hash_match<F>(
 where
     F: FnMut(usize, Option<Option<i64>>) -> bool,
 {
-    for sha_opt in [&cand.sha1, &cand.headerless_sha1] {
-        if let Some(sha) = sha_opt {
-            if let Some(list) = by_sha1.get(sha) {
-                if let Some(&idx) = list.iter().find(|&&i| accept(i, None)) {
-                    return Some(idx);
-                }
+    for sha in [&cand.sha1, &cand.headerless_sha1].into_iter().flatten() {
+        if let Some(list) = by_sha1.get(sha) {
+            if let Some(&idx) = list.iter().find(|&&i| accept(i, None)) {
+                return Some(idx);
             }
         }
     }
 
-    for md5_opt in [&cand.md5, &cand.headerless_md5] {
-        if let Some(md5) = md5_opt {
-            if let Some(list) = by_md5.get(md5) {
-                if let Some(&idx) = list.iter().find(|&&i| accept(i, None)) {
-                    return Some(idx);
-                }
+    for md5 in [&cand.md5, &cand.headerless_md5].into_iter().flatten() {
+        if let Some(list) = by_md5.get(md5) {
+            if let Some(&idx) = list.iter().find(|&&i| accept(i, None)) {
+                return Some(idx);
             }
         }
     }
@@ -1502,9 +1516,8 @@ fn match_candidates(dat_roms: &[RomEntryView], candidates: &[ScannedCandidate]) 
     }
 
     let mut matched_rom_indices: HashSet<usize> = HashSet::new();
-    let mut updates: Vec<(i64, String, Option<String>, Option<i64>, Option<String>)> = Vec::new();
-    let mut extras: Vec<(String, String, Option<String>, i64, Option<String>, Option<String>, String)> =
-        Vec::new();
+    let mut updates: Vec<ScanUpdateRow> = Vec::new();
+    let mut extras: Vec<ScanExtraRow> = Vec::new();
     let mut unmatched_candidates: Vec<usize> = Vec::new();
 
     // Pass 1: Exact Hash Match across all candidates

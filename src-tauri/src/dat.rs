@@ -284,3 +284,96 @@ fn parse_clrmamepro_dat(content: &str, fallback_name: &str) -> Result<ParsedDat>
         entries,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_regions_from_game_names() {
+        assert_eq!(extract_region("Super Mario World (USA)"), "USA");
+        assert_eq!(extract_region("Terranigma (Europe)"), "Europe");
+        assert_eq!(extract_region("Super Metroid (Japan, USA) (En,Ja)"), "Japan, USA");
+        assert_eq!(extract_region("Tetris (World)"), "World");
+        assert_eq!(extract_region("Mystery ROM"), "Unknown");
+    }
+
+    #[test]
+    fn parses_xml_dat_with_roms_disks_and_nodump() {
+        let xml = r#"<?xml version="1.0"?>
+<datafile>
+  <header>
+    <name>Sony - PlayStation</name>
+    <description>Redump PSX</description>
+    <version>2026-01-01</version>
+  </header>
+  <game name="Castlevania - Symphony of the Night (USA)">
+    <rom name="Castlevania (Track 1).bin" size="1024" crc="AABBCCDD" md5="0123456789ABCDEF0123456789ABCDEF" sha1="ABCDEF0123456789ABCDEF0123456789ABCDEF01" serial="SLUS-00067" />
+    <rom name="Bad Dump.bin" size="512" status="nodump" />
+  </game>
+  <machine name="Ridge Racer (USA)">
+    <disk name="Ridge Racer (USA)" sha1="1111111111111111111111111111111111111111" />
+  </machine>
+</datafile>"#;
+
+        let parsed = parse_dat_str(xml, "fallback").expect("XML DAT should parse");
+        assert_eq!(parsed.name, "Sony - PlayStation");
+        assert_eq!(parsed.description, "Redump PSX");
+        assert_eq!(parsed.version, "2026-01-01");
+        assert_eq!(parsed.entries.len(), 2);
+
+        let rom = &parsed.entries[0];
+        assert_eq!(rom.game_name, "Castlevania - Symphony of the Night (USA)");
+        assert_eq!(rom.rom_name, "Castlevania (Track 1).bin");
+        assert_eq!(rom.region, "USA");
+        assert_eq!(rom.size, Some(1024));
+        assert_eq!(rom.crc.as_deref(), Some("aabbccdd"));
+        assert_eq!(
+            rom.md5.as_deref(),
+            Some("0123456789abcdef0123456789abcdef")
+        );
+        assert_eq!(
+            rom.sha1.as_deref(),
+            Some("abcdef0123456789abcdef0123456789abcdef01")
+        );
+        assert_eq!(rom.serial.as_deref(), Some("SLUS-00067"));
+
+        let disk = &parsed.entries[1];
+        assert_eq!(disk.game_name, "Ridge Racer (USA)");
+        assert_eq!(disk.rom_name, "Ridge Racer (USA).chd");
+        assert_eq!(
+            disk.sha1.as_deref(),
+            Some("1111111111111111111111111111111111111111")
+        );
+    }
+
+    #[test]
+    fn parses_clrmamepro_dat_and_inherits_serial() {
+        let dat = r#"
+clrmamepro (
+	name "Nintendo - GameCube"
+	version "2026-02-01"
+)
+
+game (
+	name "Metroid Prime (USA)"
+	serial "DL-DOL-GM8E-USA"
+	rom ( name "Metroid Prime (USA).iso" size 1459978240 crc 1234ABCD md5 FEDCBA9876543210FEDCBA9876543210 sha1 00112233445566778899AABBCCDDEEFF00112233 )
+)
+"#;
+
+        let parsed = parse_dat_str(dat, "fallback").expect("ClrMamePro DAT should parse");
+        assert_eq!(parsed.name, "Nintendo - GameCube");
+        assert_eq!(parsed.description, "Nintendo - GameCube");
+        assert_eq!(parsed.version, "2026-02-01");
+        assert_eq!(parsed.entries.len(), 1);
+
+        let entry = &parsed.entries[0];
+        assert_eq!(entry.game_name, "Metroid Prime (USA)");
+        assert_eq!(entry.rom_name, "Metroid Prime (USA).iso");
+        assert_eq!(entry.region, "USA");
+        assert_eq!(entry.size, Some(1459978240));
+        assert_eq!(entry.crc.as_deref(), Some("1234abcd"));
+        assert_eq!(entry.serial.as_deref(), Some("DL-DOL-GM8E-USA"));
+    }
+}

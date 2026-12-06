@@ -321,7 +321,7 @@ export function App() {
       const imported = await api.importDatFiles(paths);
       await loadSystems();
       setRefreshKey((k) => k + 1);
-      if (imported.length === 1) {
+      if (imported.length === 1 && imported[0]) {
         setActiveTab({ kind: "system", systemId: imported[0].id });
       }
     } catch (e) {

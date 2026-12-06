@@ -52,7 +52,7 @@ pub struct AppState {
     pub cancel_flag: Arc<AtomicBool>,
 }
 
-fn resolve_portable_root() -> PathBuf {
+pub(crate) fn resolve_portable_root() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
             if let Some(target_dir) = exe_dir.parent() {
@@ -70,6 +70,25 @@ fn resolve_portable_root() -> PathBuf {
         }
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+pub(crate) fn resolve_tool_path(configured: &str, candidates: &[&str]) -> String {
+    let trimmed = configured.trim();
+    if !trimmed.is_empty() && Path::new(trimmed).exists() {
+        return trimmed.to_string();
+    }
+    let root = resolve_portable_root();
+    for name in candidates {
+        let in_tools = root.join("tools").join(name);
+        if in_tools.exists() {
+            return in_tools.display().to_string();
+        }
+        let next_to_exe = root.join(name);
+        if next_to_exe.exists() {
+            return next_to_exe.display().to_string();
+        }
+    }
+    trimmed.to_string()
 }
 
 fn format_stored_dat_path(dats_dir: &Path, dat_path: &Path) -> String {

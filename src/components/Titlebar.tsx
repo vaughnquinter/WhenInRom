@@ -63,19 +63,25 @@ export function Titlebar({
   const handleMinimize = () => {
     try {
       getCurrentWindow().minimize().catch(() => {});
-    } catch {}
+    } catch {
+      // Ignore outside Tauri
+    }
   };
 
   const handleToggleMaximize = () => {
     try {
       getCurrentWindow().toggleMaximize().catch(() => {});
-    } catch {}
+    } catch {
+      // Ignore outside Tauri
+    }
   };
 
   const handleClose = () => {
     try {
       getCurrentWindow().close().catch(() => {});
-    } catch {}
+    } catch {
+      // Ignore outside Tauri
+    }
   };
 
   const total = ingestProgress?.total ?? 0;

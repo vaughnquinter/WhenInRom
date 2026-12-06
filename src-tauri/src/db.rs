@@ -7,6 +7,17 @@ use rusqlite::{params, Connection};
 use std::collections::HashMap;
 use std::path::Path;
 
+pub type GlobalHashRow = (
+    i64,
+    i64,
+    String,
+    String,
+    Option<i64>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
 pub struct Database {
     conn: Connection,
 }
@@ -22,6 +33,15 @@ impl Database {
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;",
         )?;
+        let db = Self { conn };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
@@ -679,20 +699,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn get_global_hash_index(
-        &self,
-    ) -> Result<
-        Vec<(
-            i64,
-            i64,
-            String,
-            String,
-            Option<i64>,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-        )>,
-    > {
+    pub fn get_global_hash_index(&self) -> Result<Vec<GlobalHashRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT r.id, r.system_id, s.name, r.game_name, r.rom_name, r.size, r.crc, r.md5, r.sha1
              FROM dat_roms r
@@ -1065,8 +1072,8 @@ impl Database {
         &mut self,
         system_id: i64,
         timestamp: &str,
-        updates: &[(i64, String, Option<String>, Option<i64>, Option<String>)],
-        extras: &[(String, String, Option<String>, i64, Option<String>, Option<String>, String)],
+        updates: &[crate::scanner::ScanUpdateRow],
+        extras: &[crate::scanner::ScanExtraRow],
     ) -> Result<()> {
         let tx = self.conn.transaction()?;
 
@@ -1121,9 +1128,7 @@ impl Database {
         Ok(())
     }
 
-    pub fn load_scan_cache(
-        &self,
-    ) -> Result<HashMap<String, (i64, i64, Vec<crate::scanner::ScannedCandidate>)>> {
+    pub fn load_scan_cache(&self) -> Result<crate::scanner::ScanCacheMap> {
         let mut stmt = self.conn.prepare(
             "SELECT file_path, archive_member, file_size, mtime_secs, cand_size,
                     crc, md5, sha1, headerless_size, headerless_crc, headerless_md5,
@@ -1181,7 +1186,7 @@ impl Database {
 
     pub fn upsert_scan_cache(
         &mut self,
-        entries: &[(String, i64, i64, Vec<crate::scanner::ScannedCandidate>)],
+        entries: &[crate::scanner::ScanCacheEntry],
     ) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
@@ -1655,4 +1660,262 @@ pub(crate) fn folder_contains_files(folder: &str) -> bool {
                     | "deb"
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ParsedRomEntry;
+
+    fn sample_entry(game_name: &str, rom_name: &str, region: &str, crc: &str) -> ParsedRomEntry {
+        ParsedRomEntry {
+            game_name: game_name.to_string(),
+            rom_name: rom_name.to_string(),
+            region: region.to_string(),
+            size: Some(1024),
+            crc: Some(crc.to_string()),
+            md5: None,
+            sha1: None,
+            serial: None,
+        }
+    }
+
+    #[test]
+    fn insert_get_and_replace_system() {
+        let mut db = Database::open_in_memory().unwrap();
+        let initial = ParsedDat {
+            name: "Nintendo - SNES".to_string(),
+            description: "No-Intro SNES".to_string(),
+            version: "2026-01".to_string(),
+            entries: vec![
+                sample_entry("Chrono Trigger (USA)", "ct.sfc", "USA", "11111111"),
+                sample_entry("Terranigma (Europe)", "terranigma.sfc", "Europe", "22222222"),
+                sample_entry("Mother 2 (Japan)", "m2.sfc", "Japan", "33333333"),
+                sample_entry("Tetris (World)", "tetris.sfc", "World", "44444444"),
+                sample_entry("Monica (Brazil)", "monica.sfc", "Brazil", "55555555"),
+            ],
+        };
+
+        let sys_id = db.insert_system("dats/snes.dat", &initial).unwrap();
+        db.set_system_folder(sys_id, "C:\\NonExistentRomFolderForTest")
+            .unwrap();
+
+        let summary = db.get_system(sys_id).unwrap();
+        assert_eq!(summary.total_roms, 5);
+        assert_eq!(summary.missing_count, 5);
+        assert_eq!(summary.have_count, 0);
+        assert_eq!(summary.subcategories.len(), 5);
+
+        let all = db.get_systems().unwrap();
+        assert_eq!(all.len(), 1);
+
+        let updated = ParsedDat {
+            name: "Nintendo - SNES".to_string(),
+            description: "Updated SNES".to_string(),
+            version: "2026-02".to_string(),
+            entries: vec![sample_entry(
+                "Chrono Trigger (USA)",
+                "ct.sfc",
+                "USA",
+                "11111111",
+            )],
+        };
+        db.replace_system_dat(sys_id, "dats/snes_v2.dat", &updated)
+            .unwrap();
+
+        let refreshed = db.get_system(sys_id).unwrap();
+        assert_eq!(refreshed.id, sys_id);
+        assert_eq!(refreshed.version, "2026-02");
+        assert_eq!(refreshed.total_roms, 1);
+        assert_eq!(
+            refreshed.rom_folder.as_deref(),
+            Some("C:\\NonExistentRomFolderForTest")
+        );
+    }
+
+    #[test]
+    fn apply_scan_results_and_missing_roms() {
+        let mut db = Database::open_in_memory().unwrap();
+        let dat = ParsedDat {
+            name: "Nintendo - NES".to_string(),
+            description: "No-Intro NES".to_string(),
+            version: "2026-01".to_string(),
+            entries: vec![
+                sample_entry("Super Mario Bros. (USA)", "smb.nes", "USA", "aaaaaaaa"),
+                sample_entry("Zelda (USA)", "zelda.nes", "USA", "bbbbbbbb"),
+                sample_entry("Metroid (Europe)", "metroid.nes", "Europe", "cccccccc"),
+            ],
+        };
+        let sys_id = db.insert_system("dats/nes.dat", &dat).unwrap();
+        let roms = db.get_system_roms_raw(sys_id).unwrap();
+
+        let mario_id = roms.iter().find(|r| r.rom_name == "smb.nes").unwrap().id;
+        let zelda_id = roms.iter().find(|r| r.rom_name == "zelda.nes").unwrap().id;
+
+        db.apply_scan_results(
+            sys_id,
+            "1700000000",
+            &[
+                (
+                    mario_id,
+                    "have".to_string(),
+                    Some("R:\\NES\\smb.nes".to_string()),
+                    Some(1024),
+                    Some("aaaaaaaa".to_string()),
+                ),
+                (
+                    zelda_id,
+                    "bad_hash".to_string(),
+                    Some("R:\\NES\\zelda.nes".to_string()),
+                    Some(1024),
+                    Some("deadbeef".to_string()),
+                ),
+            ],
+            &[(
+                "R:\\NES\\unknown.nes".to_string(),
+                "unknown.nes".to_string(),
+                None,
+                512,
+                Some("99999999".to_string()),
+                None,
+                "Not found in DAT".to_string(),
+            )],
+        )
+        .unwrap();
+
+        let summary = db.get_system(sys_id).unwrap();
+        assert_eq!(summary.have_count, 1);
+        assert_eq!(summary.bad_hash_count, 1);
+        assert_eq!(summary.missing_count, 1);
+        assert_eq!(summary.extra_count, 1);
+
+        let missing_all = db.get_all_missing_roms(None, None, false, None).unwrap();
+        assert_eq!(missing_all.len(), 2);
+
+        let missing_usa = db
+            .get_all_missing_roms(Some("Zelda"), Some("USA"), false, Some(10))
+            .unwrap();
+        assert_eq!(missing_usa.len(), 1);
+        assert_eq!(missing_usa[0].status, "bad_hash");
+    }
+
+    #[test]
+    fn get_extras_classifies_duplicates_wrong_system_and_filenames() {
+        let mut db = Database::open_in_memory().unwrap();
+        let sys1 = db
+            .insert_system(
+                "dats/sys1.dat",
+                &ParsedDat {
+                    name: "System One".to_string(),
+                    description: "".to_string(),
+                    version: "".to_string(),
+                    entries: vec![sample_entry("Game A (USA)", "a.bin", "USA", "1111aaaa")],
+                },
+            )
+            .unwrap();
+        let _sys2 = db
+            .insert_system(
+                "dats/sys2.dat",
+                &ParsedDat {
+                    name: "System Two".to_string(),
+                    description: "".to_string(),
+                    version: "".to_string(),
+                    entries: vec![sample_entry("Game B (USA)", "b.bin", "USA", "2222bbbb")],
+                },
+            )
+            .unwrap();
+
+        let rom_a_id = db.get_system_roms_raw(sys1).unwrap()[0].id;
+        db.apply_scan_results(
+            sys1,
+            "1700000001",
+            &[(
+                rom_a_id,
+                "have".to_string(),
+                Some("R:\\Sys1\\a.bin".to_string()),
+                Some(1024),
+                Some("1111aaaa".to_string()),
+            )],
+            &[
+                (
+                    "R:\\Sys1\\a_copy.bin".to_string(),
+                    "a_copy.bin".to_string(),
+                    None,
+                    1024,
+                    Some("1111aaaa".to_string()),
+                    None,
+                    "Not found in DAT".to_string(),
+                ),
+                (
+                    "R:\\Sys1\\b.bin".to_string(),
+                    "b.bin".to_string(),
+                    None,
+                    1024,
+                    Some("2222bbbb".to_string()),
+                    None,
+                    "Not found in DAT".to_string(),
+                ),
+                (
+                    "R:\\Sys1\\disc.chd".to_string(),
+                    "disc.chd".to_string(),
+                    None,
+                    4096,
+                    None,
+                    None,
+                    "Not found in DAT".to_string(),
+                ),
+                (
+                    "R:\\Sys1\\mystery.bin".to_string(),
+                    "mystery.bin".to_string(),
+                    None,
+                    256,
+                    Some("dead0000".to_string()),
+                    None,
+                    "Not found in DAT".to_string(),
+                ),
+            ],
+        )
+        .unwrap();
+
+        let extras = db.get_extras(Some(sys1)).unwrap();
+        assert_eq!(extras.len(), 4);
+
+        let by_name: HashMap<&str, &ExtraFileView> = extras
+            .iter()
+            .map(|e| (e.file_name.as_str(), e))
+            .collect();
+        assert_eq!(by_name["a_copy.bin"].classification, "duplicate");
+        assert_eq!(by_name["b.bin"].classification, "wrong_system");
+        assert_eq!(
+            by_name["b.bin"].matched_system_name.as_deref(),
+            Some("System Two")
+        );
+        assert_eq!(by_name["disc.chd"].classification, "disc_compressed");
+        assert_eq!(by_name["mystery.bin"].classification, "unidentified");
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let db = Database::open_in_memory().unwrap();
+        let custom = AppSettings {
+            seven_zip_path: "C:\\Tools\\7z.exe".to_string(),
+            chdman_path: "C:\\Tools\\chdman.exe".to_string(),
+            ra_username: "player1".to_string(),
+            ra_api_key: "secret".to_string(),
+            main_rom_folder: "E:\\ROMs".to_string(),
+            hide_empty_consoles: true,
+            one_g1r_enabled: true,
+            one_g1r_region_order: "Europe,USA,World".to_string(),
+        };
+        db.save_settings(&custom).unwrap();
+        let loaded = db.get_settings().unwrap();
+        assert_eq!(loaded.seven_zip_path, custom.seven_zip_path);
+        assert_eq!(loaded.chdman_path, custom.chdman_path);
+        assert_eq!(loaded.ra_username, custom.ra_username);
+        assert_eq!(loaded.ra_api_key, custom.ra_api_key);
+        assert_eq!(loaded.main_rom_folder, custom.main_rom_folder);
+        assert!(loaded.hide_empty_consoles);
+        assert!(loaded.one_g1r_enabled);
+        assert_eq!(loaded.one_g1r_region_order, custom.one_g1r_region_order);
+    }
 }

@@ -106,8 +106,9 @@ where
 {
     let order = parse_region_order(region_order_raw);
     // Group by (system_id, title_key, part_key)
-    let mut best_by_group: HashMap<(i64, String, String), ((u8, usize, Reverse<i32>, u8, i64), i64)> =
-        HashMap::new();
+    type GroupKey = (i64, String, String);
+    type RankTuple = (u8, usize, Reverse<i32>, u8, i64);
+    let mut best_by_group: HashMap<GroupKey, (RankTuple, i64)> = HashMap::new();
 
     for cand in candidates {
         let class = crate::classify::classify_rom(cand.game_name, cand.rom_name);

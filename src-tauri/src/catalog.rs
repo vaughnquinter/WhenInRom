@@ -392,15 +392,10 @@ pub fn match_folder_to_catalog(folder_name: &str) -> Option<&'static CatalogEntr
     }
 
     // 2. Normalized alphanumeric match
-    for entry in DAT_CATALOG {
-        if entry.aliases.iter().any(|&a| normalize(a) == norm)
+    DAT_CATALOG.iter().find(|entry| {
+        entry.aliases.iter().any(|&a| normalize(a) == norm)
             || normalize(entry.system_name) == norm
-        {
-            return Some(entry);
-        }
-    }
-
-    None
+    })
 }
 
 pub fn find_catalog_by_system_name(name: &str) -> Option<&'static CatalogEntry> {
