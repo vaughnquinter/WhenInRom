@@ -16,6 +16,8 @@ import {
   Wrench,
 } from "lucide-react";
 import { api, formatBytes, formatPercent, getPercentColorClass } from "../api";
+import { parseAppError } from "../api/tauri";
+import { buildSystemMissingExport, saveTextExport } from "../domain/exporters";
 import type { RomEntryView, SystemSummary } from "../types";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { useVirtualRows } from "../hooks/useVirtualRows";
@@ -168,25 +170,30 @@ export function SystemDetail({
   };
 
   const handleExportMissing = async () => {
-    const missing = await api.getSystemRoms(
-      system.id,
-      "missing",
-      search,
-      regionFilter,
-      classFilter,
-      null
-    );
-    const lines = missing.map(
-      (r) =>
-        `${r.gameName}\t${r.romName}\t${r.crc ?? ""}\t${r.sha1 ?? ""}`
-    );
-    const blob = new Blob([lines.join("\n")], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${system.name.replace(/[^a-z0-9-_]/gi, "_")}_missing.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const missing = await api.getSystemRoms(
+        system.id,
+        "missing",
+        search,
+        regionFilter,
+        classFilter,
+        null
+      );
+      const { defaultFileName, content } = buildSystemMissingExport(
+        system.name,
+        missing
+      );
+      const savedPath = await saveTextExport(
+        defaultFileName,
+        content,
+        `Export Missing ROMs — ${system.name}`
+      );
+      if (savedPath) {
+        onNotify?.(`Exported ${missing.length.toLocaleString()} missing ROMs.`);
+      }
+    } catch (e) {
+      onNotify?.(parseAppError(e).message);
+    }
   };
 
   return (

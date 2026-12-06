@@ -5,6 +5,7 @@ interface UseVirtualRowsOptions {
   rowHeight?: number;
   overscan?: number;
   threshold?: number;
+  resetKey?: unknown;
 }
 
 export function useVirtualRows({
@@ -12,10 +13,21 @@ export function useVirtualRows({
   rowHeight = 52,
   overscan = 12,
   threshold = 100,
+  resetKey,
 }: UseVirtualRowsOptions) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const prevResetKeyRef = useRef(resetKey);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
+
+  useEffect(() => {
+    if (prevResetKeyRef.current === resetKey) return;
+    prevResetKeyRef.current = resetKey;
+    setScrollTop(0);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [resetKey]);
 
   useEffect(() => {
     const el = scrollRef.current;

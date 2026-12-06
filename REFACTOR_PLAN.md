@@ -1,6 +1,6 @@
 # WhenInRom — Architecture Audit & Modernization Plan
 
-> **Status:** In Progress — Phase 2 Complete (awaiting Phase 3 approval).  
+> **Status:** In Progress — Phase 3 Complete (awaiting Phase 4 approval).  
 > **Scope:** Full-stack audit of Frontend (`src/`, Vite, TypeScript), Backend (`src-tauri/`, Rust, SQLite), and Portable Windows Build Pipeline (`data/`, `build-portable.ps1`, `run-dev.ps1`, `WebView2Loader.dll`).
 
 ---
@@ -320,20 +320,20 @@ Each phase ends in a green, testable state with zero regressions to existing fun
 **Goal:** Centralize every Tauri API boundary (`invoke`, `listen`, `window`, `dialog`), add structured `AppError` handling, and extract all duplicated frontend domain logic into tested pure modules.
 
 - **Create:**
-  - `src/types/{index,domain,ipc,navigation}.ts` — Split `src/types.ts`, add strict union types (`RomStatus`, `RomClassification`, `ExtraClassification`, `ScanPhase`, `ActivityKind`, `AppErrorCode`, `AppError`) and `NavTab`.
-  - `src/api/tauri.ts` — Typed `tauriApi` wrapper around all 33 commands + `parseAppError(err): AppError` helper + typed event subscribers (`onScanProgress`, `onIngestProgress`, `onStartupSyncComplete`) that safely no-op outside Tauri.
-  - `src/api/dialogs.ts` — Extracted `@tauri-apps/plugin-dialog` pickers (`pickDatFiles`, `pickDatPackZip`, `pickSingleDatFile`, `pickFolder`).
-  - `src/api/window.ts` — Extracted `@tauri-apps/api/window` helpers (`showWindow`, `minimizeWindow`, `toggleMaximizeWindow`, `closeWindow`, `isWindowMaximized`, `onWindowResized`, `onWindowDragDrop`).
-  - `src/domain/systems.ts` — Single source of truth for `splitSystemName`, `filterVisibleSystems`, `groupByManufacturer`, `sortSystems`, `computeCollectionStats`.
-  - `src/domain/extras.ts` — Single source of truth for `EXTRA_CATEGORIES`, `countExtrasByClassification`, `filterExtras`.
-  - `src/domain/formatters.ts` — `formatBytes`, `formatPercent`, `getPercentColorClass`, `formatTailPath`, `formatEpoch`.
-  - `src/domain/exporters.ts` — `buildSystemMissingExport`, `buildAllMissingExport`, `downloadTextFile`.
-  - `src/domain/__tests__/{systems,extras,exporters}.test.ts` — Unit tests for all pure domain logic.
-  - `src/hooks/{useDebouncedValue,useLocalStorageState,useSidebarResize,useGlobalShortcuts}.ts`.
+  - [x] `src/types/{index,domain,ipc,navigation}.ts` — Split `src/types.ts`, add strict union types (`RomStatus`, `RomClassification`, `ExtraClassification`, `ScanPhase`, `ActivityKind`, `AppErrorCode`, `AppError`) and `NavTab`.
+  - [x] `src/api/tauri.ts` — Typed `tauriApi` wrapper around all 34 commands (`write_export_file` + existing 33) + `parseAppError(err): AppError` helper + typed event subscribers (`onScanProgress`, `onIngestProgress`, `onStartupSyncComplete`) that safely no-op outside Tauri.
+  - [x] `src/api/dialogs.ts` — Extracted `@tauri-apps/plugin-dialog` pickers (`pickDatFiles`, `pickDatPackZip`, `pickSingleDatFile`, `pickFolder`, `pickSaveExportPath`).
+  - [x] `src/api/window.ts` — Extracted `@tauri-apps/api/window` helpers (`showWindow`, `minimizeWindow`, `toggleMaximizeWindow`, `closeWindow`, `isWindowMaximized`, `onWindowResized`, `onWindowDragDrop`).
+  - [x] `src/domain/systems.ts` — Single source of truth for `splitSystemName`, `filterVisibleSystems`, `groupByManufacturer`, `sortSystems`, `computeCollectionStats`.
+  - [x] `src/domain/extras.ts` — Single source of truth for `EXTRA_CATEGORIES`, `countExtrasByClassification`, `filterExtras`.
+  - [x] `src/domain/formatters.ts` — `formatBytes`, `formatPercent`, `getPercentColorClass`, `formatTailPath`, `formatEpoch`.
+  - [x] `src/domain/exporters.ts` — `buildSystemMissingExport`, `buildAllMissingExport`, `downloadTextFile`, `saveTextExport`.
+  - [x] `src/domain/__tests__/{systems,extras,exporters}.test.ts` (plus `src/api/__tests__/tauri.test.ts` and `src/domain/__tests__/formatters.test.ts`) — Unit tests for all pure domain logic and IPC error parsing.
+  - [x] `src/hooks/{useDebouncedValue,useLocalStorageState,useSidebarResize,useGlobalShortcuts}.ts`.
 - **Modify:**
-  - `src/hooks/useVirtualRows.ts` — Accept optional `resetKey` parameter and reset `scrollTop` & `scrollRef.current.scrollTop = 0` whenever `resetKey` changes.
-  - `src/api.ts` — Temporarily re-export from `src/api/*` and `src/domain/formatters.ts` during Phase 3, then delete in Phase 4 once all component imports migrate.
-  - `src/types.ts` — Temporarily re-export from `src/types/index.ts`, then delete in Phase 4.
+  - [x] `src/hooks/useVirtualRows.ts` — Accept optional `resetKey` parameter and reset `scrollTop` & `scrollRef.current.scrollTop = 0` whenever `resetKey` changes.
+  - [x] `src/api.ts` — Temporarily re-export from `src/api/*` and `src/domain/formatters.ts` during Phase 3, then delete in Phase 4 once all component imports migrate.
+  - [x] `src/types.ts` — Temporarily re-export from `src/types/index.ts`, then delete in Phase 4.
 - **Verification Gate:** `npm run typecheck`, `npm run lint`, and `npm test` pass with full coverage on `src/domain/*` and `parseAppError`.
 
 ---

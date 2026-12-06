@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AlertCircle, X } from "lucide-react";
 import { api } from "./api";
+import {
+  onIngestProgress,
+  onScanProgress,
+  onStartupSyncComplete,
+  parseAppError,
+} from "./api/tauri";
+import { onWindowDragDrop, showWindow } from "./api/window";
 import type {
   DiscoverResult,
   ExtraFileView,
@@ -89,6 +94,18 @@ export function App() {
     [pushToast]
   );
 
+  const reportError = useCallback(
+    (err: unknown) => {
+      const parsed = parseAppError(err);
+      if (parsed.code === "CANCELLED") {
+        pushToast(parsed.message, "info");
+      } else {
+        setError(parsed.message);
+      }
+    },
+    [pushToast]
+  );
+
   useEffect(() => {
     try {
       localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, JSON.stringify(activeTab));
@@ -139,11 +156,11 @@ export function App() {
       const list = await api.getSystems();
       setSystems(list);
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     } finally {
       setSystemsLoading(false);
     }
-  }, []);
+  }, [reportError]);
 
   const loadExtras = useCallback(async () => {
     setExtrasLoading(true);
@@ -152,7 +169,7 @@ export function App() {
       const list = await api.getExtras();
       setExtras(list);
     } catch (e) {
-      setExtrasError(String(e));
+      setExtrasError(parseAppError(e).message);
     } finally {
       setExtrasLoading(false);
     }
@@ -160,13 +177,7 @@ export function App() {
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => {
-      try {
-        getCurrentWindow()
-          .show()
-          .catch(() => {});
-      } catch {
-        // Ignore when running outside Tauri
-      }
+      void showWindow();
     });
     return () => cancelAnimationFrame(raf);
   }, []);
@@ -204,72 +215,55 @@ export function App() {
         setOneG1rEnabled(s.oneG1rEnabled);
       })
       .catch(() => {});
-    const unlistenProgress = listen<ScanProgress>("scan-progress", (event) => {
-      setProgress(event.payload);
+    const unlistenProgress = onScanProgress((payload) => {
+      setProgress(payload);
     });
-    const unlistenIngest = listen<IngestProgress>("ingest-progress", (event) => {
-      setIngestProgress(event.payload);
+    const unlistenIngest = onIngestProgress((payload) => {
+      setIngestProgress(payload);
     });
-    const unlistenStartupSync = listen<boolean>("startup-sync-complete", (event) => {
-      if (event.payload) {
+    const unlistenStartupSync = onStartupSyncComplete((aliasChanged) => {
+      if (aliasChanged) {
         loadSystems();
         setRefreshKey((k) => k + 1);
       }
     });
-    let cancelled = false;
-    let unlistenDrag: (() => void) | undefined;
-    try {
-      getCurrentWindow()
-        .onDragDropEvent(async (event) => {
-          if (cancelled) return;
-          if (event.payload.type === "enter" || event.payload.type === "over") {
-            setIsDraggingDrop(true);
-          } else if (event.payload.type === "leave") {
-            setIsDraggingDrop(false);
-          } else if (event.payload.type === "drop") {
-            setIsDraggingDrop(false);
-            const droppedPaths = event.payload.paths;
-            if (!droppedPaths || droppedPaths.length === 0) return;
-            if (ingestingRef.current) return;
-            ingestingRef.current = true;
-            setIngesting(true);
-            setIngestProgress(null);
-            setIngestResult(null);
-            setShowIngestDetails(false);
-            setError(null);
-            try {
-              const res = await api.ingestDroppedPaths(droppedPaths);
-              setIngestResult(res);
-              await loadSystems();
-              setRefreshKey((k) => k + 1);
-            } catch (e) {
-              setError(String(e));
-            } finally {
-              ingestingRef.current = false;
-              setIngesting(false);
-              setIngestProgress(null);
-            }
-          }
-        })
-        .then((fn) => {
-          if (cancelled) {
-            fn();
-          } else {
-            unlistenDrag = fn;
-          }
-        })
-        .catch(() => {});
-    } catch {
-      // Ignore when running outside Tauri
-    }
+    const unlistenDrag = onWindowDragDrop(async (payload) => {
+      if (payload.type === "enter" || payload.type === "over") {
+        setIsDraggingDrop(true);
+      } else if (payload.type === "leave") {
+        setIsDraggingDrop(false);
+      } else if (payload.type === "drop") {
+        setIsDraggingDrop(false);
+        const droppedPaths = payload.paths;
+        if (!droppedPaths || droppedPaths.length === 0) return;
+        if (ingestingRef.current) return;
+        ingestingRef.current = true;
+        setIngesting(true);
+        setIngestProgress(null);
+        setIngestResult(null);
+        setShowIngestDetails(false);
+        setError(null);
+        try {
+          const res = await api.ingestDroppedPaths(droppedPaths);
+          setIngestResult(res);
+          await loadSystems();
+          setRefreshKey((k) => k + 1);
+        } catch (e) {
+          reportError(e);
+        } finally {
+          ingestingRef.current = false;
+          setIngesting(false);
+          setIngestProgress(null);
+        }
+      }
+    });
     return () => {
-      cancelled = true;
-      unlistenProgress.then((fn) => fn());
-      unlistenIngest.then((fn) => fn());
-      unlistenStartupSync.then((fn) => fn());
-      if (unlistenDrag) unlistenDrag();
+      unlistenProgress();
+      unlistenIngest();
+      unlistenStartupSync();
+      unlistenDrag();
     };
-  }, [loadSystems]);
+  }, [loadSystems, reportError]);
 
   const handleToggleOneG1r = useCallback(
     async (nextEnabled?: boolean) => {
@@ -281,25 +275,28 @@ export function App() {
         await loadSystems();
         setRefreshKey((k) => k + 1);
       } catch (e) {
-        setError(String(e));
+        reportError(e);
       }
     },
-    [oneG1rEnabled, loadSystems]
+    [oneG1rEnabled, loadSystems, reportError]
   );
 
-  const handleToggleShowEmpty = useCallback(async (nextShowEmpty?: boolean) => {
-    setShowEmptyFolders((prev) => {
-      const targetShow = nextShowEmpty ?? !prev;
-      api
-        .getSettings()
-        .then((s) =>
-          api.saveSettings({ ...s, hideEmptyConsoles: !targetShow })
-        )
-        .then(() => setRefreshKey((k) => k + 1))
-        .catch((e) => setError(String(e)));
-      return targetShow;
-    });
-  }, []);
+  const handleToggleShowEmpty = useCallback(
+    async (nextShowEmpty?: boolean) => {
+      setShowEmptyFolders((prev) => {
+        const targetShow = nextShowEmpty ?? !prev;
+        api
+          .getSettings()
+          .then((s) =>
+            api.saveSettings({ ...s, hideEmptyConsoles: !targetShow })
+          )
+          .then(() => setRefreshKey((k) => k + 1))
+          .catch((e) => reportError(e));
+        return targetShow;
+      });
+    },
+    [reportError]
+  );
 
   useEffect(() => {
     loadExtras();
@@ -325,7 +322,7 @@ export function App() {
         setActiveTab({ kind: "system", systemId: imported[0].id });
       }
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     }
   };
 
@@ -343,7 +340,7 @@ export function App() {
         `Imported ${imported.length} DAT${imported.length === 1 ? "" : "s"} from pack.`
       );
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     } finally {
       setIsScanning(false);
       setProgress(null);
@@ -364,7 +361,7 @@ export function App() {
         `Imported ${imported.length} DAT${imported.length === 1 ? "" : "s"} from folder.`
       );
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     } finally {
       setIsScanning(false);
       setProgress(null);
@@ -382,7 +379,7 @@ export function App() {
         `Preloaded ${imported.length} DAT${imported.length === 1 ? "" : "s"} from libretro-database.`
       );
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     } finally {
       setIsScanning(false);
       setProgress(null);
@@ -413,7 +410,7 @@ export function App() {
         `Matched ${res.matchedCount} system folder${res.matchedCount === 1 ? "" : "s"} (${res.downloadedCount} DAT${res.downloadedCount === 1 ? "" : "s"} downloaded).${unmatchedText}`
       );
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     } finally {
       setIsScanning(false);
       setProgress(null);
@@ -426,7 +423,7 @@ export function App() {
       await loadSystems();
       setActiveTab({ kind: "system", systemId: sample.id });
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     }
   };
 
@@ -437,7 +434,7 @@ export function App() {
       await api.setSystemFolder(systemId, folder);
       await loadSystems();
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     }
   };
 
@@ -449,7 +446,7 @@ export function App() {
       await loadSystems();
       setRefreshKey((k) => k + 1);
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     } finally {
       setIsScanning(false);
       setProgress(null);
@@ -462,7 +459,7 @@ export function App() {
     try {
       await api.scanAllSystems();
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     } finally {
       await loadSystems();
       setRefreshKey((k) => k + 1);
@@ -484,7 +481,7 @@ export function App() {
         `Refreshed "${updated.name}" (${updated.totalRoms.toLocaleString()} ROMs in DAT).`
       );
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     } finally {
       setIsScanning(false);
       setProgress(null);
@@ -505,7 +502,7 @@ export function App() {
         `Replaced DAT for "${updated.name}" (${updated.totalRoms.toLocaleString()} ROMs in DAT).`
       );
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     } finally {
       setIsScanning(false);
       setProgress(null);
@@ -524,7 +521,7 @@ export function App() {
         `Refreshed DATs across ${updated.length} system${updated.length === 1 ? "" : "s"}.`
       );
     } catch (e) {
-      setError(String(e));
+      reportError(e);
       await loadSystems();
       setRefreshKey((k) => k + 1);
     } finally {
@@ -551,7 +548,7 @@ export function App() {
       setRefreshKey((k) => k + 1);
       pushToast(`Removed "${target.name}" from library.`);
     } catch (e) {
-      setError(String(e));
+      reportError(e);
     }
   };
 
@@ -572,7 +569,7 @@ export function App() {
       const preview = await api.previewCanonicalRename(systemId);
       setFileOpModal((prev) => ({ ...prev, preview, loading: false }));
     } catch (e) {
-      setError(String(e));
+      reportError(e);
       setFileOpModal((prev) => ({ ...prev, open: false, loading: false }));
     }
   };
@@ -592,7 +589,7 @@ export function App() {
       const preview = await api.previewMoveWrongSystem();
       setFileOpModal((prev) => ({ ...prev, preview, loading: false }));
     } catch (e) {
-      setError(String(e));
+      reportError(e);
       setFileOpModal((prev) => ({ ...prev, open: false, loading: false }));
     }
   };
@@ -612,7 +609,7 @@ export function App() {
       const preview = await api.previewMoveDuplicates();
       setFileOpModal((prev) => ({ ...prev, preview, loading: false }));
     } catch (e) {
-      setError(String(e));
+      reportError(e);
       setFileOpModal((prev) => ({ ...prev, open: false, loading: false }));
     }
   };
@@ -638,7 +635,7 @@ export function App() {
       const preview = await api.previewOrganizeCollection(options);
       setFileOpModal((prev) => ({ ...prev, preview, loading: false }));
     } catch (e) {
-      setError(String(e));
+      reportError(e);
       setFileOpModal((prev) => ({ ...prev, open: false, loading: false }));
     }
   };
@@ -646,38 +643,42 @@ export function App() {
   const handleConfirmFileOp = async () => {
     setError(null);
     setNotice(null);
-    let res: FileOpResult;
-    if (fileOpModal.kind === "rename" && fileOpModal.systemId != null) {
-      res = await api.applyCanonicalRename(fileOpModal.systemId);
-      setNotice(
-        `Renamed ${res.succeeded} file${res.succeeded === 1 ? "" : "s"}${res.skipped > 0 ? ` (${res.skipped} skipped)` : ""}.`
-      );
-    } else if (fileOpModal.kind === "move_wrong_system") {
-      res = await api.applyMoveWrongSystem();
-      setNotice(
-        `Moved ${res.succeeded} wrong-system file${res.succeeded === 1 ? "" : "s"}${res.skipped > 0 ? ` (${res.skipped} skipped)` : ""}. Re-scan destination systems to verify them.`
-      );
-    } else if (fileOpModal.kind === "organize" && fileOpModal.organizeOptions) {
-      res = await api.applyOrganizeCollection(fileOpModal.organizeOptions);
-      if (fileOpModal.alsoHideEmpty) {
-        const s = await api.getSettings();
-        await api.saveSettings({ ...s, hideEmptyConsoles: true });
-        setShowEmptyFolders(false);
+    try {
+      let res: FileOpResult;
+      if (fileOpModal.kind === "rename" && fileOpModal.systemId != null) {
+        res = await api.applyCanonicalRename(fileOpModal.systemId);
+        setNotice(
+          `Renamed ${res.succeeded} file${res.succeeded === 1 ? "" : "s"}${res.skipped > 0 ? ` (${res.skipped} skipped)` : ""}.`
+        );
+      } else if (fileOpModal.kind === "move_wrong_system") {
+        res = await api.applyMoveWrongSystem();
+        setNotice(
+          `Moved ${res.succeeded} wrong-system file${res.succeeded === 1 ? "" : "s"}${res.skipped > 0 ? ` (${res.skipped} skipped)` : ""}. Re-scan destination systems to verify them.`
+        );
+      } else if (fileOpModal.kind === "organize" && fileOpModal.organizeOptions) {
+        res = await api.applyOrganizeCollection(fileOpModal.organizeOptions);
+        if (fileOpModal.alsoHideEmpty) {
+          const s = await api.getSettings();
+          await api.saveSettings({ ...s, hideEmptyConsoles: true });
+          setShowEmptyFolders(false);
+        }
+        setNotice(
+          `Organized ${res.succeeded} system folder${res.succeeded === 1 ? "" : "s"}${res.skipped > 0 ? ` (${res.skipped} skipped)` : ""}.`
+        );
+      } else {
+        res = await api.applyMoveDuplicates();
+        setNotice(
+          `Moved ${res.succeeded} duplicate file${res.succeeded === 1 ? "" : "s"} to _duplicates${res.skipped > 0 ? ` (${res.skipped} skipped)` : ""}.`
+        );
       }
-      setNotice(
-        `Organized ${res.succeeded} system folder${res.succeeded === 1 ? "" : "s"}${res.skipped > 0 ? ` (${res.skipped} skipped)` : ""}.`
-      );
-    } else {
-      res = await api.applyMoveDuplicates();
-      setNotice(
-        `Moved ${res.succeeded} duplicate file${res.succeeded === 1 ? "" : "s"} to _duplicates${res.skipped > 0 ? ` (${res.skipped} skipped)` : ""}.`
-      );
+      if (res.errors.length > 0) {
+        setError(`Some items failed: ${res.errors.slice(0, 3).join("; ")}`);
+      }
+      await loadSystems();
+      setRefreshKey((k) => k + 1);
+    } catch (e) {
+      reportError(e);
     }
-    if (res.errors.length > 0) {
-      setError(`Some items failed: ${res.errors.slice(0, 3).join("; ")}`);
-    }
-    await loadSystems();
-    setRefreshKey((k) => k + 1);
   };
 
   const handleCancelOperation = async () => {

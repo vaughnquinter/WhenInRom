@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { Download, Search, Copy, Check, ExternalLink, CheckCircle2 } from "lucide-react";
 import { api, formatBytes } from "../api";
+import { parseAppError } from "../api/tauri";
+import { buildAllMissingExport, saveTextExport } from "../domain/exporters";
 import type { RomEntryView } from "../types";
 import { StatusBadge } from "./SystemDetail";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
@@ -69,18 +71,20 @@ export function MissingTracker({
   };
 
   const handleExport = async () => {
-    const allMissing = await api.getAllMissingRoms(search, region, null);
-    const lines = allMissing.map(
-      (r) =>
-        `[${r.systemName}] ${r.gameName} | CRC:${r.crc ?? ""} | SHA1:${r.sha1 ?? ""}`
-    );
-    const blob = new Blob([lines.join("\n")], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "wheninrom_missing_list.txt";
-    a.click();
-    URL.revokeObjectURL(url);
+    try {
+      const allMissing = await api.getAllMissingRoms(search, region, null);
+      const { defaultFileName, content } = buildAllMissingExport(allMissing);
+      const savedPath = await saveTextExport(
+        defaultFileName,
+        content,
+        "Export Missing ROMs"
+      );
+      if (savedPath) {
+        onNotify?.(`Exported ${allMissing.length.toLocaleString()} missing ROMs.`);
+      }
+    } catch (e) {
+      onNotify?.(parseAppError(e).message);
+    }
   };
 
   return (

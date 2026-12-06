@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  closeWindow,
+  isWindowMaximized,
+  minimizeWindow,
+  onWindowResized,
+  toggleMaximizeWindow,
+} from "../api/window";
 import {
   CheckCircle2,
   Copy,
@@ -40,48 +46,22 @@ export function Titlebar({
   const [isMaximized, setIsMaximized] = useState(false);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    try {
-      const win = getCurrentWindow();
-      win.isMaximized().then(setIsMaximized).catch(() => {});
-      win
-        .onResized(() => {
-          win.isMaximized().then(setIsMaximized).catch(() => {});
-        })
-        .then((fn) => {
-          unlisten = fn;
-        })
-        .catch(() => {});
-    } catch {
-      // Ignore outside Tauri
-    }
-    return () => {
-      if (unlisten) unlisten();
-    };
+    void isWindowMaximized().then(setIsMaximized);
+    return onWindowResized(() => {
+      void isWindowMaximized().then(setIsMaximized);
+    });
   }, []);
 
   const handleMinimize = () => {
-    try {
-      getCurrentWindow().minimize().catch(() => {});
-    } catch {
-      // Ignore outside Tauri
-    }
+    void minimizeWindow();
   };
 
   const handleToggleMaximize = () => {
-    try {
-      getCurrentWindow().toggleMaximize().catch(() => {});
-    } catch {
-      // Ignore outside Tauri
-    }
+    void toggleMaximizeWindow();
   };
 
   const handleClose = () => {
-    try {
-      getCurrentWindow().close().catch(() => {});
-    } catch {
-      // Ignore outside Tauri
-    }
+    void closeWindow();
   };
 
   const total = ingestProgress?.total ?? 0;

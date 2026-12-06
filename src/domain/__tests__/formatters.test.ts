@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatPercent, getPercentColorClass } from "../../api";
+import {
+  formatBytes,
+  formatEpoch,
+  formatPercent,
+  formatTailPath,
+  getPercentColorClass,
+} from "../formatters";
 
 describe("formatBytes", () => {
   it("handles null, undefined, and zero", () => {
@@ -40,5 +46,31 @@ describe("getPercentColorClass", () => {
     expect(getPercentColorClass(7, 10)).toBe("text-sky-400");
     expect(getPercentColorClass(6, 10)).toBe("text-zinc-100");
     expect(getPercentColorClass(0, 0)).toBe("text-zinc-100");
+  });
+});
+
+describe("formatTailPath", () => {
+  it("keeps short paths intact and truncates deeper paths with original separator", () => {
+    expect(formatTailPath("C:\\ROMs\\SNES", 3)).toBe("C:\\ROMs\\SNES");
+    expect(formatTailPath("D:\\Games\\Retro\\Nintendo\\SNES", 3)).toBe(
+      "...Retro\\Nintendo\\SNES"
+    );
+    expect(formatTailPath("/mnt/storage/roms/nintendo/snes", 2)).toBe(
+      "...nintendo/snes"
+    );
+  });
+});
+
+describe("formatEpoch", () => {
+  it("falls back to input when epoch string is invalid or non-positive", () => {
+    expect(formatEpoch("not-a-number")).toBe("not-a-number");
+    expect(formatEpoch("0")).toBe("0");
+    expect(formatEpoch("-10")).toBe("-10");
+  });
+
+  it("formats valid epoch timestamps into a non-empty locale string", () => {
+    const formatted = formatEpoch("1700000000");
+    expect(formatted).not.toBe("1700000000");
+    expect(formatted.length).toBeGreaterThan(0);
   });
 });

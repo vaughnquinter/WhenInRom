@@ -14,7 +14,9 @@ import {
   History,
 } from "lucide-react";
 import { formatPercent, getPercentColorClass } from "../api";
-import type { SystemSummary } from "../types";
+import type { NavTab, SystemSummary } from "../types";
+
+export type { NavTab };
 
 const SIDEBAR_WIDTH_STORAGE_KEY = "wheninrom.sidebar.width";
 const DEFAULT_SIDEBAR_WIDTH = 272;
@@ -35,13 +37,6 @@ function splitSystemName(name: string): {
   }
   return { manufacturer: "Other", consoleName: name.trim() };
 }
-
-export type NavTab =
-  | { kind: "overview" }
-  | { kind: "missing" }
-  | { kind: "extras"; category?: string }
-  | { kind: "settings" }
-  | { kind: "system"; systemId: number; subcategory?: string };
 
 const EXTRA_SUBCATEGORIES = [
   { key: "wrong_system", label: "Wrong System" },
