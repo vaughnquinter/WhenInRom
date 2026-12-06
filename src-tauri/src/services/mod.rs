@@ -1,0 +1,9 @@
+pub mod catalog;
+pub mod classify;
+pub mod dat_downloader;
+pub mod dat_parser;
+pub mod file_ops;
+pub mod folder_discovery;
+pub mod one_g1r;
+pub mod process;
+pub mod scanner;

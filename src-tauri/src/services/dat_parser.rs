@@ -1,5 +1,5 @@
+use crate::error::{AppError, AppResult};
 use crate::models::{ParsedDat, ParsedRomEntry};
-use anyhow::{Context, Result};
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use regex_lite::Regex;
@@ -7,10 +7,36 @@ use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
+struct ClrMameProRegexes {
+    name: Regex,
+    desc: Regex,
+    ver: Regex,
+    size: Regex,
+    crc: Regex,
+    md5: Regex,
+    sha1: Regex,
+    serial: Regex,
+}
+
+fn clrmamepro_regexes() -> &'static ClrMameProRegexes {
+    static CMP_RE: OnceLock<ClrMameProRegexes> = OnceLock::new();
+    CMP_RE.get_or_init(|| ClrMameProRegexes {
+        name: Regex::new(r#"name\s+"([^"]+)""#).expect("valid name regex"),
+        desc: Regex::new(r#"description\s+"([^"]+)""#).expect("valid desc regex"),
+        ver: Regex::new(r#"version\s+"?([^"\s)]+)"?"#).expect("valid version regex"),
+        size: Regex::new(r#"size\s+(\d+)"#).expect("valid size regex"),
+        crc: Regex::new(r#"crc\s+([0-9a-fA-F]{8})"#).expect("valid crc regex"),
+        md5: Regex::new(r#"md5\s+([0-9a-fA-F]{32})"#).expect("valid md5 regex"),
+        sha1: Regex::new(r#"sha1\s+([0-9a-fA-F]{40})"#).expect("valid sha1 regex"),
+        serial: Regex::new(r#"serial\s+"([^"]+)""#).expect("valid serial regex"),
+    })
+}
+
 pub fn extract_region(game_name: &str) -> String {
     static REGION_RE: OnceLock<Regex> = OnceLock::new();
     let re = REGION_RE.get_or_init(|| {
-        Regex::new(r"\((USA|Europe|Japan|World|UK|Germany|France|Spain|Italy|Korea|China|Taiwan|Brazil|Australia|Asia|Sweden|Netherlands|Russia|Canada|Unknown|[^)]*?(?:USA|Europe|Japan|World)[^)]*?)\)").unwrap()
+        Regex::new(r"\((USA|Europe|Japan|World|UK|Germany|France|Spain|Italy|Korea|China|Taiwan|Brazil|Australia|Asia|Sweden|Netherlands|Russia|Canada|Unknown|[^)]*?(?:USA|Europe|Japan|World)[^)]*?)\)")
+            .expect("valid region regex")
     });
     if let Some(caps) = re.captures(game_name) {
         if let Some(m) = caps.get(1) {
@@ -20,9 +46,13 @@ pub fn extract_region(game_name: &str) -> String {
     "Unknown".to_string()
 }
 
-pub fn parse_dat_file(path: &Path) -> Result<ParsedDat> {
-    let content = fs::read_to_string(path)
-        .with_context(|| format!("Failed to read DAT file: {}", path.display()))?;
+pub fn parse_dat_file(path: &Path) -> AppResult<ParsedDat> {
+    let content = fs::read_to_string(path).map_err(|e| {
+        AppError::Io(std::io::Error::new(
+            e.kind(),
+            format!("Failed to read DAT file {}: {}", path.display(), e),
+        ))
+    })?;
     let fallback_name = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -30,7 +60,7 @@ pub fn parse_dat_file(path: &Path) -> Result<ParsedDat> {
     parse_dat_str(&content, fallback_name)
 }
 
-pub fn parse_dat_str(content: &str, fallback_name: &str) -> Result<ParsedDat> {
+pub fn parse_dat_str(content: &str, fallback_name: &str) -> AppResult<ParsedDat> {
     let trimmed = content.trim_start();
     if trimmed.starts_with('<') {
         parse_xml_dat(content, fallback_name)
@@ -39,7 +69,7 @@ pub fn parse_dat_str(content: &str, fallback_name: &str) -> Result<ParsedDat> {
     }
 }
 
-fn parse_xml_dat(content: &str, fallback_name: &str) -> Result<ParsedDat> {
+fn parse_xml_dat(content: &str, fallback_name: &str) -> AppResult<ParsedDat> {
     let mut reader = Reader::from_str(content);
     reader.config_mut().trim_text(true);
 
@@ -109,7 +139,7 @@ fn parse_xml_dat(content: &str, fallback_name: &str) -> Result<ParsedDat> {
                 current_tag.clear();
             }
             Ok(Event::Eof) => break,
-            Err(e) => return Err(anyhow::anyhow!("XML parse error: {}", e)),
+            Err(e) => return Err(AppError::DatParse(format!("XML parse error: {}", e))),
             _ => {}
         }
         buf.clear();
@@ -185,7 +215,7 @@ fn parse_xml_rom_attrs(
     })
 }
 
-fn parse_clrmamepro_dat(content: &str, fallback_name: &str) -> Result<ParsedDat> {
+fn parse_clrmamepro_dat(content: &str, fallback_name: &str) -> AppResult<ParsedDat> {
     let mut name = fallback_name.to_string();
     let mut description = String::new();
     let mut version = String::new();
@@ -195,14 +225,7 @@ fn parse_clrmamepro_dat(content: &str, fallback_name: &str) -> Result<ParsedDat>
     let mut current_game: Option<String> = None;
     let mut current_serial: Option<String> = None;
 
-    let name_re = Regex::new(r#"name\s+"([^"]+)""#).unwrap();
-    let desc_re = Regex::new(r#"description\s+"([^"]+)""#).unwrap();
-    let ver_re = Regex::new(r#"version\s+"?([^"\s)]+)"?"#).unwrap();
-    let size_re = Regex::new(r#"size\s+(\d+)"#).unwrap();
-    let crc_re = Regex::new(r#"crc\s+([0-9a-fA-F]{8})"#).unwrap();
-    let md5_re = Regex::new(r#"md5\s+([0-9a-fA-F]{32})"#).unwrap();
-    let sha1_re = Regex::new(r#"sha1\s+([0-9a-fA-F]{40})"#).unwrap();
-    let serial_re = Regex::new(r#"serial\s+"([^"]+)""#).unwrap();
+    let re = clrmamepro_regexes();
 
     for line in content.lines() {
         let t = line.trim();
@@ -226,34 +249,36 @@ fn parse_clrmamepro_dat(content: &str, fallback_name: &str) -> Result<ParsedDat>
         }
 
         if in_header {
-            if let Some(c) = name_re.captures(t) {
+            if let Some(c) = re.name.captures(t) {
                 name = c[1].to_string();
             }
-            if let Some(c) = desc_re.captures(t) {
+            if let Some(c) = re.desc.captures(t) {
                 description = c[1].to_string();
             }
-            if let Some(c) = ver_re.captures(t) {
+            if let Some(c) = re.ver.captures(t) {
                 version = c[1].to_string();
             }
         } else if let Some(ref mut g_name) = current_game {
             if t.starts_with("name ") && g_name.is_empty() {
-                if let Some(c) = name_re.captures(t) {
+                if let Some(c) = re.name.captures(t) {
                     *g_name = c[1].to_string();
                 }
             } else if t.starts_with("serial ") {
-                if let Some(c) = serial_re.captures(t) {
+                if let Some(c) = re.serial.captures(t) {
                     current_serial = Some(c[1].to_string());
                 }
             } else if t.starts_with("rom ") || t.starts_with("disk ") {
-                let rom_name = name_re
+                let rom_name = re
+                    .name
                     .captures(t)
                     .map(|c| c[1].to_string())
                     .unwrap_or_else(|| g_name.clone());
-                let size = size_re.captures(t).and_then(|c| c[1].parse::<i64>().ok());
-                let crc = crc_re.captures(t).map(|c| c[1].to_lowercase());
-                let md5 = md5_re.captures(t).map(|c| c[1].to_lowercase());
-                let sha1 = sha1_re.captures(t).map(|c| c[1].to_lowercase());
-                let serial = serial_re
+                let size = re.size.captures(t).and_then(|c| c[1].parse::<i64>().ok());
+                let crc = re.crc.captures(t).map(|c| c[1].to_lowercase());
+                let md5 = re.md5.captures(t).map(|c| c[1].to_lowercase());
+                let sha1 = re.sha1.captures(t).map(|c| c[1].to_lowercase());
+                let serial = re
+                    .serial
                     .captures(t)
                     .map(|c| c[1].to_string())
                     .or_else(|| current_serial.clone());
@@ -293,7 +318,10 @@ mod tests {
     fn extracts_regions_from_game_names() {
         assert_eq!(extract_region("Super Mario World (USA)"), "USA");
         assert_eq!(extract_region("Terranigma (Europe)"), "Europe");
-        assert_eq!(extract_region("Super Metroid (Japan, USA) (En,Ja)"), "Japan, USA");
+        assert_eq!(
+            extract_region("Super Metroid (Japan, USA) (En,Ja)"),
+            "Japan, USA"
+        );
         assert_eq!(extract_region("Tetris (World)"), "World");
         assert_eq!(extract_region("Mystery ROM"), "Unknown");
     }

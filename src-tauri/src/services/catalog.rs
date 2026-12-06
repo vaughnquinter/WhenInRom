@@ -1,5 +1,3 @@
-use serde::Serialize;
-
 #[derive(Debug, Clone)]
 pub struct CatalogEntry {
     pub id: &'static str,
@@ -8,15 +6,6 @@ pub struct CatalogEntry {
     pub dat_url: &'static str,
     pub file_name: &'static str,
     pub aliases: &'static [&'static str],
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CatalogEntryView {
-    pub id: String,
-    pub system_name: String,
-    pub category: String,
-    pub already_imported: bool,
 }
 
 pub static DAT_CATALOG: &[CatalogEntry] = &[
@@ -384,14 +373,12 @@ pub fn match_folder_to_catalog(folder_name: &str) -> Option<&'static CatalogEntr
     let lower = folder_name.trim().to_lowercase();
     let norm = normalize(folder_name);
 
-    // 1. Exact alias match
     for entry in DAT_CATALOG {
         if entry.aliases.iter().any(|&a| a == lower) {
             return Some(entry);
         }
     }
 
-    // 2. Normalized alphanumeric match
     DAT_CATALOG.iter().find(|entry| {
         entry.aliases.iter().any(|&a| normalize(a) == norm)
             || normalize(entry.system_name) == norm

@@ -1,3 +1,5 @@
+use crate::services::classify::classify_rom;
+use crate::services::scanner::matcher::normalize_title_key;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
@@ -75,7 +77,13 @@ fn extract_revision_score(game_name: &str) -> i32 {
             if let Some(Ok(maj)) = parts.first().map(|p| p.parse::<i32>()) {
                 let min = parts
                     .get(1)
-                    .and_then(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse::<i32>().ok())
+                    .and_then(|p| {
+                        p.chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .collect::<String>()
+                            .parse::<i32>()
+                            .ok()
+                    })
                     .unwrap_or(0);
                 score = score.max(maj * 100 + min);
             }
@@ -105,18 +113,17 @@ where
     I: IntoIterator<Item = OneG1RCandidate<'a>>,
 {
     let order = parse_region_order(region_order_raw);
-    // Group by (system_id, title_key, part_key)
     type GroupKey = (i64, String, String);
     type RankTuple = (u8, usize, Reverse<i32>, u8, i64);
     let mut best_by_group: HashMap<GroupKey, (RankTuple, i64)> = HashMap::new();
 
     for cand in candidates {
-        let class = crate::classify::classify_rom(cand.game_name, cand.rom_name);
+        let class = classify_rom(cand.game_name, cand.rom_name);
         if matches!(class.as_str(), "bios" | "prototype" | "hack") {
             continue;
         }
 
-        let title_key = crate::scanner::normalize_title_key(cand.game_name);
+        let title_key = normalize_title_key(cand.game_name);
         let group_title = if title_key.is_empty() {
             cand.game_name.to_lowercase()
         } else {
@@ -205,11 +212,11 @@ mod tests {
         ];
 
         let winners = select_1g1r_ids(rows, "USA,World,Europe,Japan,Other");
-        assert!(winners.contains(&3)); // USA Rev 1 Disc 1 beats Japan and USA base
-        assert!(winners.contains(&4)); // USA Disc 2 preserved
+        assert!(winners.contains(&3));
+        assert!(winners.contains(&4));
         assert!(!winners.contains(&1));
         assert!(!winners.contains(&2));
-        assert!(!winners.contains(&5)); // BIOS excluded
-        assert!(!winners.contains(&6)); // Prototype excluded
+        assert!(!winners.contains(&5));
+        assert!(!winners.contains(&6));
     }
 }

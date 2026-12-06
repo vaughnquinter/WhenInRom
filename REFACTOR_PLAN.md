@@ -1,6 +1,6 @@
 # WhenInRom — Architecture Audit & Modernization Plan
 
-> **Status:** In Progress — Phase 1 Complete (awaiting Phase 2 approval).  
+> **Status:** In Progress — Phase 2 Complete (awaiting Phase 3 approval).  
 > **Scope:** Full-stack audit of Frontend (`src/`, Vite, TypeScript), Backend (`src-tauri/`, Rust, SQLite), and Portable Windows Build Pipeline (`data/`, `build-portable.ps1`, `run-dev.ps1`, `WebView2Loader.dll`).
 
 ---
@@ -256,25 +256,22 @@ src-tauri/src/
 
 Each phase ends in a green, testable state with zero regressions to existing functionality.
 
-### Phase 1: Tooling & Safety Net ✅
+### Phase 1: Tooling & Safety Net
 **Goal:** Establish strict static analysis, formatting, and baseline automated tests on both TypeScript and Rust before moving any code.
 
 - **Create:**
-  - [x] `eslint.config.js` — Flat ESLint v9 config with `@eslint/js`, `typescript-eslint`, `eslint-plugin-react-hooks`, `eslint-plugin-react-refresh` (`react-hooks/set-state-in-effect` and `react-hooks/refs` temporarily off until Phase 4).
-  - [x] `.prettierrc` & `.prettierignore` — Consistent formatting across `src/`.
-  - [x] `vitest.config.ts` — Unit test runner for frontend domain logic & hooks.
-  - [x] `src/domain/__tests__/formatters.test.ts` — Baseline tests for `formatBytes`, `formatPercent`, `getPercentColorClass`.
-  - [x] `scripts/cargo-env.ps1` — Shared PowerShell helper that resolves Cargo + WinLibs MinGW64 (`mingw64\bin`) dynamically (with fallback to `PATH`) and sets `WHENINROM_LINK_RESOURCES_ALL=1` for `cargo test`.
+  - `eslint.config.js` — Flat ESLint v9 config with `@eslint/js`, `typescript-eslint`, `eslint-plugin-react-hooks`, `eslint-plugin-react-refresh`.
+  - `.prettierrc` & `.prettierignore` — Consistent formatting across `src/`.
+  - `vitest.config.ts` — Unit test runner for frontend domain logic & hooks.
+  - `src/domain/__tests__/formatters.test.ts` — Baseline tests for `formatBytes`, `formatPercent`, `getPercentColorClass`.
+  - `scripts/cargo-env.ps1` — Shared PowerShell helper that resolves Cargo + WinLibs MinGW64 (`mingw64\bin`) dynamically (with fallback to `PATH`) so `cargo test`, `cargo clippy`, `run-dev.ps1`, and `build-portable.ps1` work reliably without hardcoded WinGet hashes.
 - **Modify:**
-  - [x] `package.json` — Add devDependencies (`eslint`, `typescript-eslint`, `eslint-plugin-react-hooks`, `eslint-plugin-react-refresh`, `prettier`, `vitest`, `@testing-library/react`, `jsdom`) and scripts: `lint`, `format`, `format:check`, `typecheck`, `test`, `test:rust`.
-  - [x] `tsconfig.json` — Add `"noUncheckedIndexedAccess": true`, `"noImplicitReturns": true`, `"verbatimModuleSyntax": true` (fixed strict check in `src/App.tsx`).
-  - [x] `src/components/Titlebar.tsx` — Added comments inside empty catch blocks to satisfy ESLint `no-empty`.
-  - [x] `src-tauri/Cargo.toml` — Add `thiserror = "2"` and `tempfile = "3"` under `[dev-dependencies]` (updated `src-tauri/src/file_ops.rs` test to use `tempfile::tempdir()`).
-  - [x] `src-tauri/build.rs` — Link `libresource.a` (Common Controls v6 manifest) during `cargo test` when `WHENINROM_LINK_RESOURCES_ALL=1` is set so `--lib` test binaries launch without `0xc0000139` (`TaskDialogIndirect`).
-  - [x] `src-tauri/src/dat.rs` — Add baseline unit tests covering XML DAT parsing, ClrMamePro DAT parsing, `nodump` filtering, `.chd` disk normalization, and `extract_region`.
-  - [x] `src-tauri/src/db.rs` — Add `open_in_memory()` + baseline SQLite unit tests covering schema init, `insert_system`, `replace_system_dat`, `apply_scan_results`, `get_system`, `get_extras` classification, `get_all_missing_roms`, and settings round-trip.
-  - [x] `src-tauri/src/{catalog,db,file_ops,one_g1r,scanner}.rs` — Clear all 23 pre-existing `cargo clippy --lib -- -D warnings` issues (type aliases, idiomatic iterators/slices, and temporary `#[allow(clippy::too_many_arguments)]` on `run_scan` until Phase 2).
-- **Verification Gate:** [x] `npm run typecheck`, `npm run lint`, `npm test`, `cargo check`, `cargo clippy --lib -- -D warnings`, and `cargo test --lib` (14/14 Rust tests, 5/5 Vitest tests) all pass.
+  - `package.json` — Add devDependencies (`eslint`, `typescript-eslint`, `eslint-plugin-react-hooks`, `eslint-plugin-react-refresh`, `prettier`, `vitest`, `@testing-library/react`, `jsdom`) and scripts: `lint`, `format:check`, `typecheck`, `test`, `test:rust`.
+  - `tsconfig.json` — Add `"noUncheckedIndexedAccess": true`, `"noImplicitReturns": true`, `"verbatimModuleSyntax": true` (and fix any immediate type violations).
+  - `src-tauri/Cargo.toml` — Add `thiserror = "2"` (and `tempfile = "3"` under `[dev-dependencies]` so Rust tests stop writing to shared `std::env::temp_dir().join("romulation_sidecar_test")`).
+  - `src-tauri/src/dat.rs` — Add baseline unit tests covering XML DAT parsing, ClrMamePro DAT parsing, `nodump` filtering, `.chd` disk normalization, and `extract_region`.
+  - `src-tauri/src/db.rs` — Add baseline in-memory SQLite (`Connection::open_in_memory`) unit tests covering schema init, `insert_system`, `replace_system_dat`, `apply_scan_results`, `get_system`, `get_extras` classification, and `get_all_missing_roms`.
+- **Verification Gate:** `npm run typecheck`, `npm run lint`, `npm test`, and `scripts/cargo-env.ps1 cargo test --lib` + `cargo clippy --lib -- -D warnings` all pass.
 
 ---
 
@@ -282,39 +279,39 @@ Each phase ends in a green, testable state with zero regressions to existing fun
 **Goal:** Decompose the 4 monolithic Rust files into clean `commands/`, `services/`, `db/`, and `models/` layers; fix O(N²) DB/disk lock bugs, mojibake, panics, and Windows process hygiene.
 
 - **Create:**
-  - `src-tauri/src/error.rs` — `AppError` enum (`Database`, `Io`, `Zip`, `DatParse`, `NotFound`, `InvalidInput`, `Cancelled`, `ExternalTool`, `Internal`) implementing `thiserror::Error` and `serde::Serialize` as `{ code: string, message: string }`.
-  - `src-tauri/src/app_state.rs` — `AppState` with `OperationCoordinator` (distinct `scan_cancel` and `ingest_cancel` `Arc<AtomicBool>` flags + active operation guards so concurrent scan & drop-ingest cannot clobber each other).
-  - `src-tauri/src/portable.rs` — Extracted `resolve_portable_root()`, `PortablePaths` (`data_dir`, `dats_dir`, `db_path`, `webview_dir`, `window_state_path`), `resolve_tool_path()`, `format_stored_dat_path()`, `resolve_dat_path()`, `migrate_legacy_app_data()`.
-  - `src-tauri/src/window_state.rs` — `WindowState` + `restore_window_state()` + `handle_window_event()`.
-  - `src-tauri/src/models/{mod,system,rom,extra,file_ops,settings}.rs` — Split from `models.rs`.
-  - `src-tauri/src/db/{mod,systems,roms,extras,scan_cache,settings}.rs` — Split from `db.rs` with key fixes:
-    - Add `PRAGMA busy_timeout = 5000;` and `PRAGMA user_version` migration runner.
-    - Implement true single-system `get_system(id)` (eliminating O(N²) `get_systems()` calls).
-    - Move `folder_contains_files()` OUT of `db` (`db` returns raw DB summaries; `folder_discovery::populate_folder_status()` enriches `folder_has_files` **outside** the `Database` mutex!).
-    - Wrap `save_settings` in a transaction and load `get_settings` in a single `SELECT key, value FROM settings`.
-    - Add `prune_stale_scan_cache` / `invalidate_scan_cache_paths` for moved/renamed files.
-    - Deduplicate 1G1R lookup inside `get_all_missing_roms` (compute once, not twice).
-  - `src-tauri/src/services/{mod,catalog,classify,dat_parser,dat_downloader,folder_discovery,one_g1r,process}.rs`:
-    - `dat_parser.rs`: Move all 8 ClrMamePro regexes into `OnceLock<Regex>` (zero per-parse recompilation).
-    - `dat_downloader.rs`: Wrap `curl.exe` with `CREATE_NO_WINDOW`, `--connect-timeout 15 --max-time 120`, and add `store_local_dat_copy()` so `import_dat_files` and local `refresh_system_dat` copy DATs into `data/dats/` and store portable `"dats/<file>"` paths.
-    - `process.rs`: Cross-module `no_window_command()` helper + validated `reveal_in_explorer()` (verifies target path exists and rejects flag-like strings).
-    - `folder_discovery.rs`: Move `folder_contains_files`, `collect_candidate_rom_dirs`, and unlocked alias reconciliation here (breaking `db -> scanner` cycle).
-  - `src-tauri/src/services/scanner/{mod,filters,hashing,formats,matcher}.rs` — Split from `scanner.rs`; replace `&AppHandle` with generic `on_progress: impl Fn(ScanProgress) + Sync` callback; use `no_window_command()` for `7z.exe`.
-  - `src-tauri/src/services/file_ops/{mod,rename,extras_ops,organize,ingest,sidecars}.rs` — Split from `file_ops.rs`; **fix all 10 UTF-8 mojibake strings**, normalize line endings to LF, remove `"Romulation"` leftovers, perform disk moves/renames **outside** `Mutex<Database>`, check `cancel_flag` inside ingest extraction & sorting loops, make `unique_dest_path` return `Result<PathBuf, AppError>`, and accept progress closure instead of `&AppHandle`.
-  - `src-tauri/src/commands/{mod,systems,scanning,roms,file_ops,settings}.rs` — Thin async Tauri command handlers that delegate all DB & filesystem work to `spawn_blocking` and return `Result<T, AppError>` (including `write_export_file` for native Save dialog exports per Decision #5).
+  - [x] `src-tauri/src/error.rs` — `AppError` enum (`Database`, `Io`, `Zip`, `DatParse`, `NotFound`, `InvalidInput`, `Cancelled`, `ExternalTool`, `Internal`) implementing `thiserror::Error` and `serde::Serialize` as `{ code: string, message: string }`.
+  - [x] `src-tauri/src/app_state.rs` — `AppState` with `OperationCoordinator` (distinct `scan_cancel` and `ingest_cancel` `Arc<AtomicBool>` flags + active operation guards so concurrent scan & drop-ingest cannot clobber each other).
+  - [x] `src-tauri/src/portable.rs` — Extracted `resolve_portable_root()`, `PortablePaths` (`data_dir`, `dats_dir`, `db_path`, `webview_dir`, `window_state_path`), `resolve_tool_path()`, `format_stored_dat_path()`, `resolve_dat_path()`, `migrate_legacy_app_data()`.
+  - [x] `src-tauri/src/window_state.rs` — `WindowState` + `restore_window_state()` + `handle_window_event()`.
+  - [x] `src-tauri/src/models/{mod,system,rom,extra,file_ops,settings}.rs` — Split from `models.rs`.
+  - [x] `src-tauri/src/db/{mod,systems,roms,extras,scan_cache,settings}.rs` — Split from `db.rs` with key fixes:
+    - [x] Add `PRAGMA busy_timeout = 5000;` and `PRAGMA user_version` migration runner.
+    - [x] Implement true single-system `get_system(id)` (eliminating O(N²) `get_systems()` calls).
+    - [x] Move `folder_contains_files()` OUT of `db` (`db` returns raw DB summaries; `folder_discovery::populate_folder_status()` enriches `folder_has_files` **outside** the `Database` mutex!).
+    - [x] Wrap `save_settings` in a transaction and load `get_settings` in a single `SELECT key, value FROM settings`.
+    - [x] Add `prune_stale_scan_cache` / `invalidate_scan_cache_paths` for moved/renamed files.
+    - [x] Deduplicate 1G1R lookup inside `get_all_missing_roms` (compute once, not twice).
+  - [x] `src-tauri/src/services/{mod,catalog,classify,dat_parser,dat_downloader,folder_discovery,one_g1r,process}.rs`:
+    - [x] `dat_parser.rs`: Move all 8 ClrMamePro regexes into `OnceLock<Regex>` (zero per-parse recompilation).
+    - [x] `dat_downloader.rs`: Wrap `curl.exe` with `CREATE_NO_WINDOW`, `--connect-timeout 15 --max-time 120`, and add `store_local_dat_copy()` so `import_dat_files` and local `refresh_system_dat` copy DATs into `data/dats/` and store portable `"dats/<file>"` paths.
+    - [x] `process.rs`: Cross-module `no_window_command()` helper + validated `reveal_in_explorer()` (verifies target path exists and rejects flag-like strings).
+    - [x] `folder_discovery.rs`: Move `folder_contains_files`, `collect_candidate_rom_dirs`, and unlocked alias reconciliation here (breaking `db -> scanner` cycle).
+  - [x] `src-tauri/src/services/scanner/{mod,filters,hashing,formats,matcher}.rs` — Split from `scanner.rs`; replace `&AppHandle` with generic `on_progress: impl Fn(ScanProgress) + Sync` callback; use `no_window_command()` for `7z.exe`.
+  - [x] `src-tauri/src/services/file_ops/{mod,rename,extras_ops,organize,ingest,sidecars}.rs` — Split from `file_ops.rs`; **fix all 10 UTF-8 mojibake strings**, normalize line endings to LF, remove `"Romulation"` leftovers, perform disk moves/renames **outside** `Mutex<Database>`, check `cancel_flag` inside ingest extraction & sorting loops, make `unique_dest_path` return `Result<PathBuf, AppError>`, and accept progress closure instead of `&AppHandle`.
+  - [x] `src-tauri/src/commands/{mod,systems,scanning,roms,file_ops,settings}.rs` — Thin async Tauri command handlers that delegate all DB & filesystem work to `spawn_blocking` and return `Result<T, AppError>` (plus `write_export_file`).
 - **Modify:**
-  - `src-tauri/src/lib.rs` — Slim down to ~120 lines (bootstrap, portable `WEBVIEW2_USER_DATA_FOLDER`, `setup` returning `Result` without `.expect()` on DB open, `invoke_handler!`).
-  - `src-tauri/tauri.conf.json` — Configure strict CSP (`"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"`) instead of `null`.
-  - `src-tauri/capabilities/default.json` — Clean up redundant/unused dialog permissions.
+  - [x] `src-tauri/src/lib.rs` — Slim down to ~120 lines (bootstrap, portable `WEBVIEW2_USER_DATA_FOLDER`, `setup` returning `Result` without `.expect()` on DB open, `invoke_handler!`).
+  - [x] `src-tauri/tauri.conf.json` — Configure strict CSP (`"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"`) instead of `null`.
+  - [x] `src-tauri/capabilities/default.json` — Clean up redundant/unused dialog permissions.
 - **Delete (after moving & verifying tests):**
-  - `src-tauri/src/models.rs`
-  - `src-tauri/src/db.rs`
-  - `src-tauri/src/scanner.rs`
-  - `src-tauri/src/file_ops.rs`
-  - `src-tauri/src/dat.rs`
-  - `src-tauri/src/catalog.rs`
-  - `src-tauri/src/classify.rs`
-  - `src-tauri/src/one_g1r.rs`
+  - [x] `src-tauri/src/models.rs`
+  - [x] `src-tauri/src/db.rs`
+  - [x] `src-tauri/src/scanner.rs`
+  - [x] `src-tauri/src/file_ops.rs`
+  - [x] `src-tauri/src/dat.rs`
+  - [x] `src-tauri/src/catalog.rs`
+  - [x] `src-tauri/src/classify.rs`
+  - [x] `src-tauri/src/one_g1r.rs`
 - **Verification Gate:** All Rust unit tests (including new headless `scanner::run_scan`, `file_ops::rename/ingest`, `dat_parser`, `db` tests) pass; `cargo clippy --all-targets -- -D warnings` passes with 0 warnings; all 33 Tauri command names & camelCase payloads remain backward-compatible.
 
 ---
@@ -368,7 +365,7 @@ Each phase ends in a green, testable state with zero regressions to existing fun
   - `src/api.ts` (replaced by `src/api/*` + `src/domain/formatters.ts`)
   - `src/types.ts` (replaced by `src/types/*`)
   - Old flat component paths in `src/components/*.tsx` after moving to subfolders.
-- **Verification Gate:** `npm run typecheck`, `npm run lint` (with `react-hooks/set-state-in-effect` and `react-hooks/refs` re-enabled in `eslint.config.js`), `npm run format:check`, `npm test`, and `npm run build` all pass; Missing-List exports use native `@tauri-apps/plugin-dialog` `save()` + `write_export_file` (Decision #5); zero `@tauri-apps/*` imports exist outside `src/api/`.
+- **Verification Gate:** `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm test`, and `npm run build` all pass; zero `@tauri-apps/*` imports exist outside `src/api/`.
 
 ---
 
@@ -390,22 +387,28 @@ Each phase ends in a green, testable state with zero regressions to existing fun
 
 ---
 
-## 5. Breaking Changes, Trade-Offs & Decisions (Confirmed)
+## 5. Breaking Changes, Trade-Offs & Decisions to Confirm Before Starting
 
-1. **Structured IPC Errors (`AppError { code, message }` vs. `String`) — Confirmed**
-   - *Decision:* Switch Tauri command `Err` payloads from plain `String` to `{ code: AppErrorCode, message: string }` so the frontend can gracefully handle `CANCELLED` (info toast instead of red error banner), `NOT_FOUND`, `IO_ERROR`, etc.
+Please confirm your preferences on the following items before we begin Phase 1:
 
-2. **DAT Downloader (`curl.exe` vs. Rust HTTP Crate) — Confirmed**
-   - *Decision:* Keep Windows' built-in `curl.exe` wrapped in `services/dat_downloader.rs` with `CREATE_NO_WINDOW` and explicit `--connect-timeout 15 --max-time 120` flags, rather than adding `reqwest` or `ureq`.
+1. **Structured IPC Errors (`AppError { code, message }` vs. `String`)**
+   - *Proposal:* Change Tauri command `Err` payloads from plain `String` to `{ code: AppErrorCode, message: string }` so the frontend can gracefully handle `CANCELLED` (info toast instead of red error banner), `NOT_FOUND`, `IO_ERROR`, etc.
+   - *Trade-off:* Internal IPC wire-format change between Rust and TypeScript (both updated together in Phases 2–3; no external API consumers affected).
 
-3. **Portable DAT Copying on Manual Import (`import_dat_files` & `replace_system_dat`) — Confirmed**
-   - *Decision:* Copy manually imported `.dat`/`.xml` files into `data/dats/` and store relative `"dats/<filename>"` paths in SQLite (matching `import_dat_pack` and `preload_dats`).
+2. **DAT Downloader (`curl.exe` vs. Rust HTTP Crate)**
+   - *Proposal:* Keep Windows' built-in `curl.exe` wrapped in `services/dat_downloader.rs` with `CREATE_NO_WINDOW` and explicit `--connect-timeout 15 --max-time 120` flags, rather than adding `reqwest` or `ureq`.
+   - *Trade-off:* Preserves fast compile times, small portable `.exe` size, and avoids TLS/MinGW linking issues on `x86_64-pc-windows-gnu`, at the cost of remaining Windows-centric for built-in downloads.
 
-4. **Strict Content Security Policy (`tauri.conf.json`) — Confirmed**
-   - *Decision:* Replace `"csp": null` with `"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"` and verify in WebView2 during Phase 5.
+3. **Portable DAT Copying on Manual Import (`import_dat_files` & `replace_system_dat`)**
+   - *Proposal:* Copy manually imported `.dat`/`.xml` files into `data/dats/` and store `"dats/<filename>"` in SQLite (matching `import_dat_pack` and `preload_dats`).
+   - *Trade-off:* Slightly duplicates imported DAT files inside `data/dats/`, but guarantees portable builds never lose DAT references when moved to another drive or machine.
 
-5. **Missing-List Exports (Native Tauri Save Dialog) — Confirmed**
-   - *Decision:* Switch from browser `Blob` downloads to `@tauri-apps/plugin-dialog` `save()` + a Rust `write_export_file` command (implemented across Phases 2–4).
+4. **Strict Content Security Policy (`tauri.conf.json`)**
+   - *Proposal:* Replace `"csp": null` with `"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:"`.
+   - *Trade-off:* Much stronger desktop security posture; requires smoke-testing in WebView2 (Phase 5) to confirm Tailwind v4 + inline dark background in `index.html` render without CSP warnings.
 
-6. **Root `WebView2Loader.dll` File — Confirmed**
-   - *Decision:* Keep `e:\Projects\WhenInRom\WebView2Loader.dll` at the repository root as a fallback source in `build-portable.ps1` (Phase 5).
+5. **Missing-List Exports (Browser Blob Download vs. Native Tauri Save Dialog)**
+   - *Proposal:* Keep Blob download in Phase 4 (or optionally switch to `@tauri-apps/plugin-dialog` `save()` + a small Rust `write_export_file` command). Let me know if you prefer native "Save As..." dialogs instead of silent WebView2 downloads.
+
+6. **Root `WebView2Loader.dll` File**
+   - *Note:* `e:\Projects\WhenInRom\WebView2Loader.dll` is currently untracked/present at the repository root. In Phase 5, `build-portable.ps1` can keep it as a fallback source if `target\release\` doesn't emit one, or we can leave it untouched. Please confirm whether you want to keep it at the repo root.

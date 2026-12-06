@@ -73,17 +73,17 @@ pub fn classify_extra_filename(file_name: &str, archive_member: Option<&str>) ->
         .unwrap_or("")
         .to_lowercase();
 
-    if matches!(ext.as_str(), "rvz" | "wbfs" | "cso" | "pbp" | "chd" | "wia" | "gcz") {
+    if matches!(
+        ext.as_str(),
+        "rvz" | "wbfs" | "cso" | "pbp" | "chd" | "wia" | "gcz"
+    ) {
         return "disc_compressed".to_string();
     }
 
     "unidentified".to_string()
 }
 
-pub fn matches_classification_filter(
-    classification: &str,
-    filter: Option<&str>,
-) -> bool {
+pub fn matches_classification_filter(classification: &str, filter: Option<&str>) -> bool {
     match filter {
         None | Some("") | Some("all") => true,
         Some(f) => classification == f,
@@ -112,11 +112,23 @@ mod tests {
 
     #[test]
     fn classifies_rom_tags_correctly() {
-        assert_eq!(classify_rom("[BIOS] PlayStation (USA)", "scph1001.bin"), "bios");
-        assert_eq!(classify_rom("Star Fox 2 (USA) (Proto)", "sf2.sfc"), "prototype");
+        assert_eq!(
+            classify_rom("[BIOS] PlayStation (USA)", "scph1001.bin"),
+            "bios"
+        );
+        assert_eq!(
+            classify_rom("Star Fox 2 (USA) (Proto)", "sf2.sfc"),
+            "prototype"
+        );
         assert_eq!(classify_rom("Chrono Trigger (Eng)", "ct [T+Eng].sfc"), "hack");
-        assert_eq!(classify_rom("14 Juillet (World) (Fr) (Unl)", "14.gb"), "homebrew");
-        assert_eq!(classify_rom("Super Mario 64 (USA) (Rev 1)", "sm64.z64"), "revision");
+        assert_eq!(
+            classify_rom("14 Juillet (World) (Fr) (Unl)", "14.gb"),
+            "homebrew"
+        );
+        assert_eq!(
+            classify_rom("Super Mario 64 (USA) (Rev 1)", "sm64.z64"),
+            "revision"
+        );
         assert_eq!(classify_rom("Super Metroid (USA)", "sm.sfc"), "retail");
     }
 
