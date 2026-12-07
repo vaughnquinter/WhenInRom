@@ -4,7 +4,7 @@ use crate::services::scanner::{ScanExtraRow, ScanOutput, ScanUpdateRow, ScannedC
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-fn strip_rom_extensions(name: &str) -> &str {
+pub(crate) fn strip_rom_extensions(name: &str) -> &str {
     let stem = Path::new(name)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -83,7 +83,7 @@ fn push_unique_hint(hints: &mut Vec<&'static str>, val: &'static str) {
     }
 }
 
-fn extract_region_hints(name: &str) -> Vec<&'static str> {
+pub(crate) fn extract_region_hints(name: &str) -> Vec<&'static str> {
     let mut hints = Vec::new();
     let mut rest = name;
     while let Some(open_idx) = rest.find('(') {
@@ -139,7 +139,7 @@ fn extract_region_hints(name: &str) -> Vec<&'static str> {
     hints
 }
 
-fn extract_nintendo_disc_id(serial: &str) -> Option<String> {
+pub(crate) fn extract_nintendo_disc_id(serial: &str) -> Option<String> {
     let trimmed = serial.trim();
     let parts: Vec<&str> = trimmed.split('-').collect();
     if parts.len() >= 3

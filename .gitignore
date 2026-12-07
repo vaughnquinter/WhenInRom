@@ -11,6 +11,7 @@ Romulation.exe
 
 # Local runtime data (DB, WebView cache, DATs)
 data/
+ROMS/
 
 # Logs & OS files
 *.log

@@ -10,8 +10,11 @@ import type {
   ExtraFileView,
   FileOpPreview,
   FileOpResult,
+  FolderDiscoveryPreview,
   IngestProgress,
   IngestResult,
+  OnboardingInfo,
+  OnboardingSetupRequest,
   OrganizeOptions,
   RomEntryView,
   ScanProgress,
@@ -221,6 +224,14 @@ export const tauriApi = {
 
   writeExportFile: (path: string, content: string) =>
     invoke<void>("write_export_file", { path, content }),
+
+  getOnboardingInfo: () => invoke<OnboardingInfo>("get_onboarding_info"),
+
+  previewRomFolder: (folderPath: string) =>
+    invoke<FolderDiscoveryPreview>("preview_rom_folder", { folderPath }),
+
+  runOnboardingSetup: (request: OnboardingSetupRequest) =>
+    invoke<SystemSummary[]>("run_onboarding_setup", { request }),
 };
 
 function subscribeTauriEvent<T>(eventName: string, handler: (payload: T) => void): UnlistenFn {

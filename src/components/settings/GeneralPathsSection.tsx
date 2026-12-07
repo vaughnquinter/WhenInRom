@@ -6,10 +6,12 @@ const REGION_PRESETS = [
 
 interface GeneralPathsSectionProps {
   oneG1rEnabled: boolean;
+  oneG1rFilterImports: boolean;
   oneG1rRegionOrder: string;
   sevenZipPath: string;
   chdmanPath: string;
   onToggle1G1R: (enabled: boolean) => void;
+  onToggle1G1RFilterImports: (enabled: boolean) => void;
   onChangeRegionOrder: (value: string) => void;
   onChangeSevenZipPath: (value: string) => void;
   onChangeChdmanPath: (value: string) => void;
@@ -17,10 +19,12 @@ interface GeneralPathsSectionProps {
 
 export function GeneralPathsSection({
   oneG1rEnabled,
+  oneG1rFilterImports,
   oneG1rRegionOrder,
   sevenZipPath,
   chdmanPath,
   onToggle1G1R,
+  onToggle1G1RFilterImports,
   onChangeRegionOrder,
   onChangeSevenZipPath,
   onChangeChdmanPath,
@@ -50,6 +54,28 @@ export function GeneralPathsSection({
           <span className="text-xs font-medium text-zinc-200">
             Enable 1G1R filtering across Overview, Systems, and What I Need
           </span>
+        </label>
+
+        <label
+          className={`flex items-start gap-3 p-3 rounded-xl bg-zinc-950/70 border border-zinc-800/80 ${
+            oneG1rEnabled ? "cursor-pointer" : "opacity-50 cursor-not-allowed"
+          }`}
+        >
+          <input
+            type="checkbox"
+            disabled={!oneG1rEnabled}
+            checked={oneG1rFilterImports}
+            onChange={(e) => onToggle1G1RFilterImports(e.target.checked)}
+            className="mt-0.5 rounded border-zinc-700 bg-zinc-900 text-indigo-600 focus:ring-indigo-500"
+          />
+          <div>
+            <div className="text-xs font-medium text-zinc-200">
+              Also apply 1G1R filter when importing &amp; copying ROMs
+            </div>
+            <div className="text-[11px] text-zinc-400 mt-0.5">
+              Skip non-preferred regions and older revisions during drag-and-drop and portable copy.
+            </div>
+          </div>
         </label>
 
         <div className="space-y-2">

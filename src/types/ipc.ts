@@ -16,7 +16,13 @@ export interface AppError {
 }
 
 export type ScanPhase =
-  "discovering" | "hashing" | "matching" | "downloading DAT" | "parsing DAT" | "refreshing DAT";
+  | "discovering"
+  | "hashing"
+  | "matching"
+  | "downloading DAT"
+  | "parsing DAT"
+  | "refreshing DAT"
+  | "copying verified";
 
 export interface ScanProgress {
   systemId: number;

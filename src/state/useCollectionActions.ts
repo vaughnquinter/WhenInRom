@@ -1,7 +1,13 @@
 import { useCallback } from "react";
 import { pickDatFiles, pickDatPackZip, pickFolder, pickSingleDatFile } from "../api/dialogs";
 import { parseAppError, tauriApi } from "../api/tauri";
-import type { DiscoverResult, NavTab, ScanProgress, SystemSummary } from "../types";
+import type {
+  DiscoverResult,
+  NavTab,
+  OnboardingSetupRequest,
+  ScanProgress,
+  SystemSummary,
+} from "../types";
 import type { ToastTone } from "./useToasts";
 
 interface UseCollectionActionsOptions {
@@ -396,6 +402,43 @@ export function useCollectionActions({
     [pushToast]
   );
 
+  const handleRunOnboardingSetup = useCallback(
+    async (request: OnboardingSetupRequest): Promise<boolean> => {
+      try {
+        setIsScanning(true);
+        clearError();
+        const updated = await tauriApi.runOnboardingSetup(request);
+        setSystems(updated);
+        setOneG1rEnabled(request.oneG1rEnabled);
+        setShowEmptyFolders(request.mode === "fresh");
+        bumpRefresh();
+        pushToast(
+          `Collection ready — tracking ${updated.length} system${updated.length === 1 ? "" : "s"}.`
+        );
+        return true;
+      } catch (e) {
+        reportError(e);
+        await loadSystems();
+        return false;
+      } finally {
+        setIsScanning(false);
+        setScanProgress(null);
+      }
+    },
+    [
+      setIsScanning,
+      clearError,
+      setSystems,
+      setOneG1rEnabled,
+      setShowEmptyFolders,
+      bumpRefresh,
+      pushToast,
+      reportError,
+      loadSystems,
+      setScanProgress,
+    ]
+  );
+
   return {
     handleToggleOneG1r,
     handleToggleShowEmpty,
@@ -416,5 +459,6 @@ export function useCollectionActions({
     handleCancelOperation,
     handleRevealInExplorer,
     handleCopyText,
+    handleRunOnboardingSetup,
   };
 }

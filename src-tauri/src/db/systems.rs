@@ -1,17 +1,45 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::{ParsedDat, SystemSubcategory, SystemSummary};
+use crate::services::catalog::{is_unofficial_dat, resolve_canonical_system};
 use crate::services::one_g1r::{select_1g1r_ids, OneG1RCandidate};
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+struct RawSystemMergeRow {
+    id: i64,
+    name: String,
+    dat_path: String,
+    rom_folder: Option<String>,
+    last_scanned: Option<String>,
+    have_count: i64,
+}
+
+struct MergedSystemUpdate {
+    id: i64,
+    name: String,
+    catalog_id: Option<String>,
+    canonical_key: String,
+    rom_folder: Option<String>,
+    last_scanned: Option<String>,
+}
+
 impl Database {
     pub fn insert_system(&mut self, dat_path: &str, parsed: &ParsedDat) -> AppResult<i64> {
+        let canon = resolve_canonical_system(&parsed.name);
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO systems (name, description, version, dat_path) VALUES (?1, ?2, ?3, ?4)",
-            params![parsed.name, parsed.description, parsed.version, dat_path],
+            "INSERT INTO systems (name, description, version, dat_path, catalog_id, canonical_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                canon.display_name,
+                parsed.description,
+                parsed.version,
+                dat_path,
+                canon.catalog_id,
+                canon.canonical_key,
+            ],
         )?;
         let system_id = tx.last_insert_rowid();
 
@@ -45,16 +73,19 @@ impl Database {
         dat_path: &str,
         parsed: &ParsedDat,
     ) -> AppResult<()> {
+        let canon = resolve_canonical_system(&parsed.name);
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE systems
-             SET name = ?1, description = ?2, version = ?3, dat_path = ?4, last_scanned = NULL
-             WHERE id = ?5",
+             SET name = ?1, description = ?2, version = ?3, dat_path = ?4, catalog_id = ?5, canonical_key = ?6, last_scanned = NULL
+             WHERE id = ?7",
             params![
-                parsed.name,
+                canon.display_name,
                 parsed.description,
                 parsed.version,
                 dat_path,
+                canon.catalog_id,
+                canon.canonical_key,
                 system_id
             ],
         )?;
@@ -91,44 +122,41 @@ impl Database {
         Ok(())
     }
 
-    pub fn deduplicate_systems(&mut self, populated_system_ids: &HashSet<i64>) -> AppResult<usize> {
-        let mut rows_vec: Vec<(i64, String, Option<String>)> = Vec::new();
+    pub(crate) fn prune_empty_unofficial_systems(&mut self) -> AppResult<usize> {
+        let mut candidates: Vec<(i64, String, String, Option<String>, i64)> = Vec::new();
         {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id, name, rom_folder FROM systems ORDER BY id ASC")?;
-            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            let mut stmt = self.conn.prepare(
+                "SELECT
+                    s.id,
+                    s.name,
+                    s.dat_path,
+                    s.rom_folder,
+                    COALESCE((SELECT SUM(CASE WHEN r.status = 'have' THEN 1 ELSE 0 END) FROM dat_roms r WHERE r.system_id = s.id), 0)
+                 FROM systems s",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })?;
             for r in rows {
-                rows_vec.push(r?);
+                candidates.push(r?);
             }
         }
 
-        let mut groups: HashMap<String, Vec<(i64, Option<String>)>> = HashMap::new();
-        for (id, name, folder) in rows_vec {
-            groups
-                .entry(name.to_lowercase())
-                .or_default()
-                .push((id, folder));
-        }
-
-        let mut to_delete: Vec<i64> = Vec::new();
-        for (_name_lower, list) in groups {
-            if list.len() <= 1 {
-                continue;
-            }
-            let keep_id = list
-                .iter()
-                .find(|(id, _)| populated_system_ids.contains(id))
-                .or_else(|| list.iter().find(|(_, f)| f.is_some()))
-                .map(|(id, _)| *id)
-                .unwrap_or(list[0].0);
-
-            for (id, _) in list {
-                if id != keep_id {
-                    to_delete.push(id);
-                }
-            }
-        }
+        let to_delete: Vec<i64> = candidates
+            .into_iter()
+            .filter(|(_id, name, dat_path, rom_folder, have_count)| {
+                is_unofficial_dat(name, dat_path)
+                    && rom_folder.as_deref().map(str::trim).unwrap_or("").is_empty()
+                    && *have_count == 0
+            })
+            .map(|(id, _, _, _, _)| id)
+            .collect();
 
         let deleted = to_delete.len();
         if deleted > 0 {
@@ -138,6 +166,121 @@ impl Database {
             }
             tx.commit()?;
         }
+        Ok(deleted)
+    }
+
+    pub(crate) fn normalize_and_merge_systems(&mut self) -> AppResult<usize> {
+        let empty_set = HashSet::new();
+        self.deduplicate_systems(&empty_set)
+    }
+
+    pub fn deduplicate_systems(&mut self, populated_system_ids: &HashSet<i64>) -> AppResult<usize> {
+        let mut rows_vec: Vec<RawSystemMergeRow> = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT
+                    s.id,
+                    s.name,
+                    s.dat_path,
+                    s.rom_folder,
+                    s.last_scanned,
+                    COALESCE((SELECT SUM(CASE WHEN r.status = 'have' THEN 1 ELSE 0 END) FROM dat_roms r WHERE r.system_id = s.id), 0)
+                 FROM systems s
+                 ORDER BY s.id ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(RawSystemMergeRow {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    dat_path: row.get(2)?,
+                    rom_folder: row.get(3)?,
+                    last_scanned: row.get(4)?,
+                    have_count: row.get(5)?,
+                })
+            })?;
+            for r in rows {
+                rows_vec.push(r?);
+            }
+        }
+
+        let mut groups: HashMap<String, Vec<RawSystemMergeRow>> = HashMap::new();
+        for row in rows_vec {
+            let canon = resolve_canonical_system(&row.name);
+            groups.entry(canon.canonical_key).or_default().push(row);
+        }
+
+        let mut to_delete: Vec<i64> = Vec::new();
+        let mut to_update: Vec<MergedSystemUpdate> = Vec::new();
+
+        for (canonical_key, list) in groups {
+            let survivor = list
+                .iter()
+                .max_by_key(|r| {
+                    (
+                        populated_system_ids.contains(&r.id),
+                        r.rom_folder
+                            .as_deref()
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false),
+                        r.have_count > 0,
+                        !r.dat_path.starts_with("built-in://"),
+                        std::cmp::Reverse(r.id),
+                    )
+                })
+                .ok_or_else(|| AppError::Internal("Empty system dedup group".to_string()))?;
+
+            let keep_id = survivor.id;
+            let canon = resolve_canonical_system(&survivor.name);
+            let merged_folder = survivor
+                .rom_folder
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    list.iter()
+                        .find_map(|r| r.rom_folder.clone().filter(|s| !s.trim().is_empty()))
+                });
+            let merged_last_scanned = survivor
+                .last_scanned
+                .clone()
+                .or_else(|| list.iter().find_map(|r| r.last_scanned.clone()));
+
+            to_update.push(MergedSystemUpdate {
+                id: keep_id,
+                name: canon.display_name,
+                catalog_id: canon.catalog_id.map(str::to_string),
+                canonical_key,
+                rom_folder: merged_folder,
+                last_scanned: merged_last_scanned,
+            });
+
+            for r in &list {
+                if r.id != keep_id {
+                    to_delete.push(r.id);
+                }
+            }
+        }
+
+        let deleted = to_delete.len();
+        let tx = self.conn.transaction()?;
+        for id in to_delete {
+            tx.execute("DELETE FROM systems WHERE id = ?1", params![id])?;
+        }
+        for upd in to_update {
+            tx.execute(
+                "UPDATE systems
+                 SET name = ?1, catalog_id = ?2, canonical_key = ?3, rom_folder = ?4, last_scanned = ?5
+                 WHERE id = ?6",
+                params![
+                    upd.name,
+                    upd.catalog_id,
+                    upd.canonical_key,
+                    upd.rom_folder,
+                    upd.last_scanned,
+                    upd.id
+                ],
+            )?;
+        }
+        tx.commit()?;
         Ok(deleted)
     }
 
@@ -452,10 +595,15 @@ impl Database {
     }
 
     pub fn find_system_id_by_name(&self, name: &str) -> Option<i64> {
+        let canon = resolve_canonical_system(name);
         self.conn
             .query_row(
-                "SELECT id FROM systems WHERE LOWER(name) = LOWER(?1) LIMIT 1",
-                params![name],
+                "SELECT id FROM systems
+                 WHERE canonical_key = ?1
+                    OR (?2 IS NOT NULL AND catalog_id = ?2)
+                    OR LOWER(name) = LOWER(?3)
+                 LIMIT 1",
+                params![canon.canonical_key, canon.catalog_id, canon.display_name],
                 |r| r.get(0),
             )
             .ok()

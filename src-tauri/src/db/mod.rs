@@ -19,6 +19,21 @@ pub type GlobalHashRow = (
     Option<String>,
 );
 
+pub struct GlobalIngestRow {
+    pub rom_id: i64,
+    pub system_id: i64,
+    pub system_name: String,
+    pub game_name: String,
+    pub rom_name: String,
+    pub region: String,
+    pub classification: String,
+    pub size: Option<i64>,
+    pub crc: Option<String>,
+    pub md5: Option<String>,
+    pub sha1: Option<String>,
+    pub serial: Option<String>,
+}
+
 pub struct Database {
     pub(crate) conn: Connection,
 }
@@ -35,7 +50,7 @@ impl Database {
              PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;",
         )?;
-        let db = Self { conn };
+        let mut db = Self { conn };
         db.init_schema()?;
         db.run_migrations()?;
         Ok(db)
@@ -48,7 +63,7 @@ impl Database {
             "PRAGMA foreign_keys = ON;
              PRAGMA busy_timeout = 5000;",
         )?;
-        let db = Self { conn };
+        let mut db = Self { conn };
         db.init_schema()?;
         db.run_migrations()?;
         Ok(db)
@@ -63,7 +78,9 @@ impl Database {
                 version TEXT NOT NULL DEFAULT '',
                 dat_path TEXT NOT NULL,
                 rom_folder TEXT,
-                last_scanned TEXT
+                last_scanned TEXT,
+                catalog_id TEXT,
+                canonical_key TEXT
             );
 
             CREATE TABLE IF NOT EXISTS dat_roms (
@@ -162,7 +179,7 @@ impl Database {
         Ok(())
     }
 
-    fn run_migrations(&self) -> AppResult<()> {
+    fn run_migrations(&mut self) -> AppResult<()> {
         let version: i64 = self
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -173,6 +190,22 @@ impl Database {
                     .execute("ALTER TABLE dat_roms ADD COLUMN serial TEXT", [])?;
             }
             self.conn.execute_batch("PRAGMA user_version = 1;")?;
+        }
+        if version < 2 {
+            if !self.column_exists("systems", "catalog_id")? {
+                self.conn
+                    .execute("ALTER TABLE systems ADD COLUMN catalog_id TEXT", [])?;
+            }
+            if !self.column_exists("systems", "canonical_key")? {
+                self.conn
+                    .execute("ALTER TABLE systems ADD COLUMN canonical_key TEXT", [])?;
+            }
+            self.prune_empty_unofficial_systems()?;
+            self.normalize_and_merge_systems()?;
+            self.conn.execute_batch(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_systems_canonical_key ON systems(canonical_key);
+                 PRAGMA user_version = 2;",
+            )?;
         }
         Ok(())
     }
@@ -210,14 +243,43 @@ mod tests {
     }
 
     #[test]
-    fn migration_sets_user_version_to_one() {
+    fn migration_sets_user_version_to_two() {
         let db = Database::open_in_memory().unwrap();
         let ver: i64 = db
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 1);
+        assert_eq!(ver, 2);
         assert!(db.column_exists("dat_roms", "serial").unwrap());
+        assert!(db.column_exists("systems", "catalog_id").unwrap());
+        assert!(db.column_exists("systems", "canonical_key").unwrap());
+    }
+
+    #[test]
+    fn migration_v2_merges_alias_duplicates_and_prunes_empty_unofficial() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        let mut db = Database { conn };
+        db.init_schema().unwrap();
+        // Simulate a v1 database with alias duplicates and an empty Unofficial system
+        db.conn
+            .execute_batch(
+                "INSERT INTO systems (id, name, dat_path, rom_folder) VALUES (1, 'SNES', 'dats/snes.dat', NULL);
+                 INSERT INTO systems (id, name, dat_path, rom_folder) VALUES (2, 'Nintendo - Super Nintendo Entertainment System (No-Intro)', 'dats/nintendo_snes.dat', 'C:\\ROMs\\SNES');
+                 INSERT INTO systems (id, name, dat_path, rom_folder) VALUES (3, 'Unofficial - Nintendo - Game Boy Advance', 'dats/unofficial_gba.dat', NULL);
+                 PRAGMA user_version = 1;",
+            )
+            .unwrap();
+
+        db.run_migrations().unwrap();
+
+        let systems = db.get_systems().unwrap();
+        assert_eq!(systems.len(), 1);
+        assert_eq!(
+            systems[0].name,
+            "Nintendo - Super Nintendo Entertainment System"
+        );
+        assert_eq!(systems[0].rom_folder.as_deref(), Some("C:\\ROMs\\SNES"));
     }
 
     #[test]
@@ -474,6 +536,7 @@ mod tests {
             hide_empty_consoles: true,
             one_g1r_enabled: true,
             one_g1r_region_order: "Europe,USA,World".to_string(),
+            one_g1r_filter_imports: true,
         };
         db.save_settings(&custom).unwrap();
         let loaded = db.get_settings().unwrap();
@@ -485,6 +548,7 @@ mod tests {
         assert!(loaded.hide_empty_consoles);
         assert!(loaded.one_g1r_enabled);
         assert_eq!(loaded.one_g1r_region_order, custom.one_g1r_region_order);
+        assert!(loaded.one_g1r_filter_imports);
     }
 
     #[test]

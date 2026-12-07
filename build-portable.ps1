@@ -3,10 +3,14 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$mingwBin = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\mingw64\bin"
-$env:PATH = "$env:USERPROFILE\.cargo\bin;$mingwBin;" + $env:PATH
+
+. (Join-Path $PSScriptRoot "scripts\cargo-env.ps1")
+$mingwBin = $global:WhenInRomMingwBin
 
 npx tauri build --no-bundle
+if ($LASTEXITCODE -ne 0) {
+    throw "npx tauri build --no-bundle failed with exit code $LASTEXITCODE"
+}
 
 $releaseDir = Join-Path $PSScriptRoot "src-tauri\target\release"
 $exeSrc = Join-Path $releaseDir "wheninrom.exe"
@@ -15,34 +19,111 @@ if (-not (Test-Path $exeSrc)) {
 }
 
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
-Copy-Item $exeSrc (Join-Path $OutDir "wheninrom.exe") -Force
+$exeDst = Join-Path $OutDir "wheninrom.exe"
+Copy-Item $exeSrc $exeDst -Force
+if (-not (Test-Path $exeDst)) {
+    throw "Failed to copy executable to portable directory: $exeDst"
+}
 
-$loaderSrc = Join-Path $releaseDir "WebView2Loader.dll"
-if (-not (Test-Path $loaderSrc)) {
-    $foundLoader = Get-ChildItem (Join-Path $releaseDir "build") -Filter "WebView2Loader.dll" -Recurse -ErrorAction SilentlyContinue |
+$loaderCandidates = [System.Collections.Generic.List[string]]::new()
+$loaderCandidates.Add((Join-Path $releaseDir "WebView2Loader.dll"))
+
+$buildDir = Join-Path $releaseDir "build"
+if (Test-Path $buildDir) {
+    $foundLoader = Get-ChildItem $buildDir -Filter "WebView2Loader.dll" -Recurse -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -match "\\x64\\" } |
         Select-Object -First 1
     if ($foundLoader) {
-        $loaderSrc = $foundLoader.FullName
+        $loaderCandidates.Add($foundLoader.FullName)
     }
 }
 
-if (Test-Path $loaderSrc) {
-    Copy-Item $loaderSrc (Join-Path $OutDir "WebView2Loader.dll") -Force
+$loaderCandidates.Add((Join-Path $PSScriptRoot "WebView2Loader.dll"))
+
+$loaderSrc = $loaderCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $loaderSrc) {
+    throw "WebView2Loader.dll not found in release output, build artifacts, or repository root."
 }
 
-$objdump = Join-Path $mingwBin "objdump.exe"
-if (Test-Path $objdump) {
-    $dllNames = & $objdump -p $exeSrc |
-        Select-String "DLL Name:\s*(.+)$" |
-        ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() } |
-        Select-Object -Unique
-    foreach ($dll in $dllNames) {
-        $dllPath = Join-Path $mingwBin $dll
-        if (Test-Path $dllPath) {
-            Copy-Item $dllPath (Join-Path $OutDir $dll) -Force
+$loaderDst = Join-Path $OutDir "WebView2Loader.dll"
+Copy-Item $loaderSrc $loaderDst -Force
+if (-not (Test-Path $loaderDst)) {
+    throw "Failed to copy WebView2Loader.dll to portable directory: $loaderDst"
+}
+
+$objdump = if ($mingwBin -and (Test-Path (Join-Path $mingwBin "objdump.exe"))) {
+    Join-Path $mingwBin "objdump.exe"
+} else {
+    $objdumpCmd = Get-Command objdump.exe -ErrorAction SilentlyContinue
+    if ($objdumpCmd) { $objdumpCmd.Source } else { $null }
+}
+
+if (-not $objdump -or -not (Test-Path $objdump)) {
+    throw "objdump.exe could not be located; unable to verify required MinGW runtime DLLs."
+}
+
+$dllNames = & $objdump -p $exeSrc |
+    Select-String "DLL Name:\s*(.+)$" |
+    ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() } |
+    Select-Object -Unique
+
+if ($LASTEXITCODE -ne 0) {
+    throw "objdump.exe failed while inspecting $exeSrc"
+}
+
+$copiedRuntimeDlls = [System.Collections.Generic.List[string]]::new()
+foreach ($dll in $dllNames) {
+    $dllPath = $null
+    if ($mingwBin) {
+        $candidate = Join-Path $mingwBin $dll
+        if (Test-Path $candidate) {
+            $dllPath = $candidate
         }
     }
+    if (-not $dllPath) {
+        $resolvedCmd = Get-Command $dll -ErrorAction SilentlyContinue
+        if ($resolvedCmd -and $resolvedCmd.Source -and ($dll -match "^(libgcc|libstdc\+\+|libwinpthread)")) {
+            $dllPath = $resolvedCmd.Source
+        }
+    }
+    if ($dllPath) {
+        $dllDst = Join-Path $OutDir $dll
+        Copy-Item $dllPath $dllDst -Force
+        if (-not (Test-Path $dllDst)) {
+            throw "Failed to copy MinGW runtime DLL: $dllDst"
+        }
+        $copiedRuntimeDlls.Add($dll)
+    }
 }
 
-Write-Host "Portable build ready in $(Join-Path $OutDir 'wheninrom.exe')"
+$requiredMinGwDlls = $dllNames | Where-Object { $_ -match "^(libgcc|libstdc\+\+|libwinpthread)" }
+foreach ($reqDll in $requiredMinGwDlls) {
+    $reqDst = Join-Path $OutDir $reqDll
+    if (-not (Test-Path $reqDst)) {
+        throw "Required MinGW runtime DLL missing from portable package: $reqDst"
+    }
+}
+
+$datsSrcDir = Join-Path $PSScriptRoot "data\dats"
+if (Test-Path $datsSrcDir) {
+    $datFiles = Get-ChildItem -Path $datsSrcDir -Filter "*.dat" -File -ErrorAction SilentlyContinue
+    if ($datFiles -and $datFiles.Count -gt 0) {
+        $datsDstDir = Join-Path $OutDir "data\dats"
+        New-Item -ItemType Directory -Path $datsDstDir -Force | Out-Null
+        foreach ($datFile in $datFiles) {
+            Copy-Item $datFile.FullName (Join-Path $datsDstDir $datFile.Name) -Force
+        }
+        Write-Host "Bundled $($datFiles.Count) DAT file(s) into $datsDstDir"
+    }
+}
+
+Write-Host ""
+Write-Host "Packaged portable files in ${OutDir}:"
+Get-ChildItem -Path $OutDir -File |
+    Sort-Object Name |
+    Select-Object Name, @{ Name = "SizeKB"; Expression = { [math]::Round($_.Length / 1KB, 1) } } |
+    Format-Table -AutoSize |
+    Out-String |
+    Write-Host
+
+Write-Host "Portable build ready: $exeDst"

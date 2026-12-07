@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { FolderSearch, Loader2, Search, Settings, Sparkles } from "lucide-react";
+import { Loader2, Search } from "lucide-react";
 import {
   computeCollectionStats,
   filterVisibleSystems,
@@ -7,6 +7,7 @@ import {
   type SystemSortKey,
 } from "../../domain/systems";
 import { useAppContext } from "../../state/context";
+import { OnboardingWizard } from "../onboarding/OnboardingWizard";
 import { OverviewHero } from "./OverviewHero";
 import { SystemCard } from "./SystemCard";
 
@@ -22,7 +23,6 @@ export function Overview() {
     handlePickMainFolder,
     handleScanAll,
     setActiveTab,
-    handleLoadSample,
     handleLinkFolder,
     handleScanSystem,
     handleDeleteSystem,
@@ -58,44 +58,7 @@ export function Overview() {
   }
 
   if (systems.length === 0) {
-    return (
-      <div className="h-full flex items-center justify-center p-8">
-        <div className="max-w-xl w-full rounded-2xl border border-zinc-800 bg-zinc-900/50 p-8 text-center space-y-6">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
-            <Sparkles className="w-7 h-7" />
-          </div>
-          <div className="space-y-2">
-            <h2 className="text-xl font-semibold text-zinc-100">Welcome to WhenInRom</h2>
-            <p className="text-sm text-zinc-400 leading-relaxed">
-              Point WhenInRom at your main ROMs folder to automatically detect system subfolders and
-              download matching No-Intro &amp; Redump DATs, or preload/import DAT files manually.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-            <button
-              onClick={() => void handlePickMainFolder()}
-              className="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium flex items-center gap-2 transition-colors cursor-pointer"
-            >
-              <FolderSearch className="w-4 h-4" />
-              Select Main ROMs Folder
-            </button>
-            <button
-              onClick={() => setActiveTab({ kind: "settings" })}
-              className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-sm font-medium flex items-center gap-2 transition-colors cursor-pointer"
-            >
-              <Settings className="w-4 h-4" />
-              DAT Setup in Settings
-            </button>
-            <button
-              onClick={() => void handleLoadSample()}
-              className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 text-sm font-medium transition-colors cursor-pointer"
-            >
-              Load Sample
-            </button>
-          </div>
-        </div>
-      </div>
-    );
+    return <OnboardingWizard />;
   }
 
   return (

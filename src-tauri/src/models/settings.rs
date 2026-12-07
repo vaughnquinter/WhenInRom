@@ -25,6 +25,8 @@ pub struct AppSettings {
     pub one_g1r_enabled: bool,
     #[serde(default = "default_one_g1r_regions")]
     pub one_g1r_region_order: String,
+    #[serde(default)]
+    pub one_g1r_filter_imports: bool,
 }
 
 fn default_one_g1r_regions() -> String {

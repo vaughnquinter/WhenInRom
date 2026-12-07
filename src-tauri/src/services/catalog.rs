@@ -392,6 +392,125 @@ pub fn find_catalog_by_system_name(name: &str) -> Option<&'static CatalogEntry> 
         .find(|entry| entry.system_name.eq_ignore_ascii_case(trimmed))
 }
 
+pub fn find_catalog_by_id(id: &str) -> Option<&'static CatalogEntry> {
+    let trimmed = id.trim();
+    DAT_CATALOG
+        .iter()
+        .find(|entry| entry.id.eq_ignore_ascii_case(trimmed))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalSystem {
+    pub catalog_id: Option<&'static str>,
+    pub display_name: String,
+    pub canonical_key: String,
+}
+
+pub fn is_unofficial_dat(name: &str, file_name: &str) -> bool {
+    let check = |s: &str| {
+        let lower = s.trim().to_lowercase();
+        lower.starts_with("unofficial -")
+            || lower.starts_with("unofficial-")
+            || lower.contains("(unofficial)")
+    };
+    check(name) || check(file_name)
+}
+
+fn normalize_separator_spacing(s: &str) -> String {
+    if let Some((mfg, console)) = s.split_once(" - ") {
+        let m = mfg.split_whitespace().collect::<Vec<_>>().join(" ");
+        let c = console.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !m.is_empty() && !c.is_empty() {
+            return format!("{} - {}", m, c);
+        }
+    }
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_strippable_dat_tag(tag_inner: &str) -> bool {
+    let lower = tag_inner.trim().to_lowercase();
+    if matches!(
+        lower.as_str(),
+        "no-intro"
+            | "nointro"
+            | "redump"
+            | "tosec"
+            | "parent-clone"
+            | "1g1r"
+            | "sample"
+            | "combined"
+            | "headered"
+            | "headerless"
+            | "encrypted"
+            | "decrypted"
+            | "retool"
+    ) {
+        return true;
+    }
+    // Date / version tags like 2026-11-17, 20261117, 2026-01, v1.2
+    let is_date_like = !lower.is_empty()
+        && lower
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '-' || c == '.' || c == '_');
+    let is_version_like = lower.starts_with('v')
+        && lower.len() > 1
+        && lower[1..]
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.');
+    is_date_like || is_version_like
+}
+
+fn strip_dat_suffixes(raw: &str) -> String {
+    let mut cur = raw.trim().to_string();
+    loop {
+        let trimmed = cur.trim_end();
+        if !trimmed.ends_with(')') {
+            break;
+        }
+        let Some(open_idx) = trimmed.rfind('(') else {
+            break;
+        };
+        let inner = &trimmed[open_idx + 1..trimmed.len() - 1];
+        if is_strippable_dat_tag(inner) {
+            cur = trimmed[..open_idx].trim_end().to_string();
+        } else {
+            break;
+        }
+    }
+    normalize_separator_spacing(&cur)
+}
+
+pub fn resolve_canonical_system(raw_name: &str) -> CanonicalSystem {
+    let cleaned = strip_dat_suffixes(raw_name);
+    let matched = match_folder_to_catalog(&cleaned).or_else(|| match_folder_to_catalog(raw_name));
+
+    if let Some(entry) = matched {
+        return CanonicalSystem {
+            catalog_id: Some(entry.id),
+            display_name: entry.system_name.to_string(),
+            canonical_key: format!("catalog:{}", entry.id),
+        };
+    }
+
+    let display_name = if cleaned.is_empty() {
+        raw_name.trim().to_string()
+    } else {
+        cleaned
+    };
+    let norm = normalize(&display_name);
+    let canonical_key = if norm.is_empty() {
+        format!("custom:{}", display_name.to_lowercase())
+    } else {
+        format!("custom:{}", norm)
+    };
+
+    CanonicalSystem {
+        catalog_id: None,
+        display_name,
+        canonical_key,
+    }
+}
+
 pub fn split_manufacturer_and_console(system_name: &str) -> (String, String) {
     let trimmed = system_name.trim();
     if let Some((mfg, console)) = trimmed.split_once(" - ") {
@@ -402,4 +521,57 @@ pub fn split_manufacturer_and_console(system_name: &str) -> (String, String) {
         }
     }
     ("Other".to_string(), trimmed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonicalizes_catalog_aliases_and_suffixes() {
+        let res = resolve_canonical_system("SNES (No-Intro) (2026-11-17)");
+        assert_eq!(res.catalog_id, Some("snes"));
+        assert_eq!(
+            res.display_name,
+            "Nintendo - Super Nintendo Entertainment System"
+        );
+        assert_eq!(res.canonical_key, "catalog:snes");
+
+        let sample = resolve_canonical_system("Nintendo - Super Nintendo Entertainment System (Sample)");
+        assert_eq!(sample.catalog_id, Some("snes"));
+        assert_eq!(sample.canonical_key, "catalog:snes");
+
+        let psx = resolve_canonical_system("Sony - PlayStation (Redump)");
+        assert_eq!(psx.catalog_id, Some("psx"));
+        assert_eq!(psx.display_name, "Sony - PlayStation");
+    }
+
+    #[test]
+    fn canonicalizes_custom_systems_consistently() {
+        let a = resolve_canonical_system("Sharp  -  X68000 (TOSEC)");
+        let b = resolve_canonical_system("Sharp - X68000");
+        assert_eq!(a.catalog_id, None);
+        assert_eq!(a.display_name, "Sharp - X68000");
+        assert_eq!(a.canonical_key, b.canonical_key);
+    }
+
+    #[test]
+    fn detects_unofficial_dats() {
+        assert!(is_unofficial_dat(
+            "Unofficial - Nintendo - Game Boy Advance",
+            "gba.dat"
+        ));
+        assert!(is_unofficial_dat(
+            "Nintendo - Game Boy Advance (Unofficial)",
+            "gba.dat"
+        ));
+        assert!(is_unofficial_dat(
+            "Some System",
+            "Unofficial - Sony - PlayStation Portable.dat"
+        ));
+        assert!(!is_unofficial_dat(
+            "Nintendo - Game Boy Advance",
+            "Nintendo - Game Boy Advance.dat"
+        ));
+    }
 }

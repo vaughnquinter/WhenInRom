@@ -82,6 +82,7 @@ export interface AppSettings {
   hideEmptyConsoles: boolean;
   oneG1rEnabled: boolean;
   oneG1rRegionOrder: string;
+  oneG1rFilterImports: boolean;
 }
 
 export interface OrganizeOptions {
@@ -152,4 +153,40 @@ export interface ActivityEntry {
   kind: ActivityKind;
   summary: string;
   details: string;
+}
+
+export interface OnboardingInfo {
+  portableRomsPath: string;
+  sevenZipFound: boolean;
+  chdmanFound: boolean;
+}
+
+export interface FolderPreviewMatch {
+  folderName: string;
+  folderPath: string;
+  catalogId: string | null;
+  systemName: string | null;
+  hasFiles: boolean;
+}
+
+export interface FolderDiscoveryPreview {
+  mainFolder: string;
+  matched: FolderPreviewMatch[];
+  unmatched: FolderPreviewMatch[];
+}
+
+export interface FolderMappingInput {
+  catalogId: string;
+  folderPath: string;
+}
+
+export type OnboardingMode = "fresh" | "catalog_in_place" | "copy_verified";
+
+export interface OnboardingSetupRequest {
+  mode: OnboardingMode;
+  sourceFolder: string | null;
+  folderMappings: FolderMappingInput[];
+  oneG1rEnabled: boolean;
+  oneG1rRegionOrder: string;
+  oneG1rFilterImports: boolean;
 }

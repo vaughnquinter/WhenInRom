@@ -4,6 +4,7 @@ import type {
   IngestProgress,
   IngestResult,
   NavTab,
+  OnboardingSetupRequest,
   OrganizeOptions,
   ScanProgress,
   SystemSummary,
@@ -85,6 +86,7 @@ export interface AppContextValue {
   handleCancelOperation: () => Promise<void>;
   handleRevealInExplorer: (path: string) => Promise<void>;
   handleCopyText: (text: string, label?: string) => Promise<void>;
+  handleRunOnboardingSetup: (request: OnboardingSetupRequest) => Promise<boolean>;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

@@ -1,4 +1,4 @@
-use crate::db::{Database, GlobalHashRow};
+use crate::db::{Database, GlobalHashRow, GlobalIngestRow};
 use crate::error::AppResult;
 use crate::models::{ParsedRomEntry, RomEntryView};
 use crate::services::classify::{
@@ -41,6 +41,43 @@ impl Database {
         Ok(())
     }
 
+    pub fn clear_uncopied_rom_matches(
+        &mut self,
+        system_id: i64,
+        kept_rom_ids: &HashSet<i64>,
+    ) -> AppResult<()> {
+        let mut all_ids: Vec<i64> = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id FROM dat_roms WHERE system_id = ?1 AND status != 'missing'")?;
+            let rows = stmt.query_map(params![system_id], |r| r.get::<_, i64>(0))?;
+            for r in rows {
+                all_ids.push(r?);
+            }
+        }
+        let to_clear: Vec<i64> = all_ids
+            .into_iter()
+            .filter(|id| !kept_rom_ids.contains(id))
+            .collect();
+        if to_clear.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE dat_roms
+                 SET status = 'missing', matched_file_path = NULL, matched_file_size = NULL, matched_crc = NULL
+                 WHERE id = ?1",
+            )?;
+            for id in to_clear {
+                stmt.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn get_global_hash_index(&self) -> AppResult<Vec<GlobalHashRow>> {
         let mut stmt = self.conn.prepare(
             "SELECT r.id, r.system_id, s.name, r.game_name, r.rom_name, r.size, r.crc, r.md5, r.sha1
@@ -69,6 +106,40 @@ impl Database {
         Ok(out)
     }
 
+    pub fn get_global_ingest_index(&self) -> AppResult<Vec<GlobalIngestRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT r.id, r.system_id, s.name, r.game_name, r.rom_name, r.region,
+                    r.size, r.crc, r.md5, r.sha1, r.serial
+             FROM dat_roms r
+             JOIN systems s ON s.id = r.system_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let raw_game: String = row.get(3)?;
+            let rom_name: String = row.get(4)?;
+            let game_name = effective_game_name(&raw_game, &rom_name);
+            let classification = classify_rom(&game_name, &rom_name);
+            Ok(GlobalIngestRow {
+                rom_id: row.get(0)?,
+                system_id: row.get(1)?,
+                system_name: row.get(2)?,
+                game_name,
+                rom_name,
+                region: row.get(5)?,
+                classification,
+                size: row.get(6)?,
+                crc: row.get(7)?,
+                md5: row.get(8)?,
+                sha1: row.get(9)?,
+                serial: row.get(10)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
     pub fn mark_roms_have(&mut self, updates: &[(i64, String, i64, Option<String>)]) -> AppResult<()> {
         if updates.is_empty() {
             return Ok(());
@@ -82,6 +153,28 @@ impl Database {
             )?;
             for (rom_id, path, size, crc) in updates {
                 stmt.execute(params![path, size, crc, rom_id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn mark_roms_matched(
+        &mut self,
+        updates: &[(i64, String, String, i64, Option<String>)],
+    ) -> AppResult<()> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE dat_roms
+                 SET status = ?1, matched_file_path = ?2, matched_file_size = ?3, matched_crc = ?4
+                 WHERE id = ?5",
+            )?;
+            for (rom_id, status, path, size, crc) in updates {
+                stmt.execute(params![status, path, size, crc, rom_id])?;
             }
         }
         tx.commit()?;

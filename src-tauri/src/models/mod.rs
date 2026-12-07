@@ -11,4 +11,7 @@ pub use file_ops::{
 };
 pub use rom::{ParsedDat, ParsedRomEntry, RomEntryView};
 pub use settings::{ActivityEntry, AppSettings, ScanProgress};
-pub use system::{CatalogEntryView, DiscoverResult, SystemSubcategory, SystemSummary};
+pub use system::{
+    CatalogEntryView, DiscoverResult, FolderDiscoveryPreview, FolderPreviewMatch, OnboardingInfo,
+    OnboardingSetupRequest, SystemSubcategory, SystemSummary,
+};

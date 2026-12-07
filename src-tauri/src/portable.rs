@@ -9,6 +9,7 @@ pub struct PortablePaths {
     pub db_path: PathBuf,
     pub webview_dir: PathBuf,
     pub window_state_path: PathBuf,
+    pub roms_dir: PathBuf,
 }
 
 impl PortablePaths {
@@ -20,6 +21,7 @@ impl PortablePaths {
             db_path: data_dir.join("wheninrom.db"),
             webview_dir: data_dir.join("webview"),
             window_state_path: data_dir.join("window-state.json"),
+            roms_dir: root.join("ROMs"),
             data_dir,
         }
     }

@@ -76,8 +76,8 @@ export function OverviewHero({
               onClick={onToggleShowEmpty}
               title={
                 showEmptyFolders
-                  ? "Showing all systems (including empty folders)"
-                  : `Hiding ${stats.hiddenEmptyCount} empty folder(s)`
+                  ? "Showing all tracked systems"
+                  : `Showing My Systems (hiding ${stats.hiddenEmptyCount} empty)`
               }
               className={`px-2 py-1 rounded-lg border text-[11px] font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                 showEmptyFolders
@@ -85,7 +85,7 @@ export function OverviewHero({
                   : "bg-surface-elevated text-zinc-400 hover:text-zinc-200 border-border-subtle"
               }`}
             >
-              <span>{showEmptyFolders ? "All" : "Non-empty"}</span>
+              <span>{showEmptyFolders ? "All Systems" : "My Systems"}</span>
               <span
                 className={`w-6 h-3.5 rounded-full p-0.5 transition-colors flex items-center ${
                   showEmptyFolders ? "bg-indigo-500" : "bg-zinc-700"

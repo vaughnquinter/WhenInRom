@@ -258,6 +258,7 @@ mod tests {
             hide_empty_consoles: false,
             one_g1r_enabled: false,
             one_g1r_region_order: "USA,World,Europe,Japan,Other".to_string(),
+            one_g1r_filter_imports: false,
         };
         let cache = HashMap::new();
         let cancel = AtomicBool::new(false);

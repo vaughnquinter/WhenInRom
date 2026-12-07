@@ -31,6 +31,7 @@ impl Database {
             } else {
                 region_order
             },
+            one_g1r_filter_imports: get_val("one_g1r_filter_imports") == "true",
         })
     }
 
@@ -45,6 +46,11 @@ impl Database {
         } else {
             "false"
         };
+        let one_g1r_filter_str = if settings.one_g1r_filter_imports {
+            "true"
+        } else {
+            "false"
+        };
         let pairs = [
             ("seven_zip_path", settings.seven_zip_path.as_str()),
             ("chdman_path", settings.chdman_path.as_str()),
@@ -54,6 +60,7 @@ impl Database {
             ("hide_empty_consoles", hide_str),
             ("one_g1r_enabled", one_g1r_str),
             ("one_g1r_region_order", settings.one_g1r_region_order.as_str()),
+            ("one_g1r_filter_imports", one_g1r_filter_str),
         ];
 
         let tx = self.conn.transaction()?;

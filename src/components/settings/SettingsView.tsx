@@ -36,6 +36,7 @@ export function SettingsView() {
     hideEmptyConsoles: false,
     oneG1rEnabled: false,
     oneG1rRegionOrder: "USA,World,Europe,Japan,Other",
+    oneG1rFilterImports: false,
   });
   const [saved, setSaved] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -85,6 +86,19 @@ export function SettingsView() {
   const handleToggle1G1R = (enabled: boolean) => {
     setSettings((prev) => ({ ...prev, oneG1rEnabled: enabled }));
     void handleToggleOneG1r(enabled);
+  };
+
+  const handleToggle1G1RFilterImports = (enabled: boolean) => {
+    setFormError(null);
+    const updated = { ...settings, oneG1rFilterImports: enabled };
+    setSettings(updated);
+    void tauriApi
+      .saveSettings({
+        ...updated,
+        hideEmptyConsoles: !showEmptyFolders,
+        oneG1rEnabled,
+      })
+      .catch((e) => setFormError(parseAppError(e).message));
   };
 
   const handleSave = async (e: FormEvent) => {
@@ -195,10 +209,12 @@ export function SettingsView() {
         {activeSection === "general" && (
           <GeneralPathsSection
             oneG1rEnabled={oneG1rEnabled}
+            oneG1rFilterImports={settings.oneG1rFilterImports}
             oneG1rRegionOrder={settings.oneG1rRegionOrder}
             sevenZipPath={settings.sevenZipPath}
             chdmanPath={settings.chdmanPath}
             onToggle1G1R={handleToggle1G1R}
+            onToggle1G1RFilterImports={handleToggle1G1RFilterImports}
             onChangeRegionOrder={(value) =>
               setSettings((prev) => ({ ...prev, oneG1rRegionOrder: value }))
             }

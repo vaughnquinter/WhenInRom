@@ -1,3 +1,4 @@
+pub mod copy_verified;
 pub mod extras_ops;
 pub mod ingest;
 pub mod organize;
