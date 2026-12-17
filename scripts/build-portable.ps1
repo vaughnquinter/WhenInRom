@@ -1,18 +1,24 @@
 param(
-    [string]$OutDir = (Join-Path $PSScriptRoot "release\WhenInRom")
+    [string]$OutDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "release\WhenInRom")
 )
 
 $ErrorActionPreference = "Stop"
 
-. (Join-Path $PSScriptRoot "scripts\cargo-env.ps1")
+$repoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot "cargo-env.ps1")
 $mingwBin = $global:WhenInRomMingwBin
 
-npx tauri build --no-bundle
-if ($LASTEXITCODE -ne 0) {
-    throw "npx tauri build --no-bundle failed with exit code $LASTEXITCODE"
+Push-Location $repoRoot
+try {
+    npx tauri build --no-bundle
+    if ($LASTEXITCODE -ne 0) {
+        throw "npx tauri build --no-bundle failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    Pop-Location
 }
 
-$releaseDir = Join-Path $PSScriptRoot "src-tauri\target\release"
+$releaseDir = Join-Path $repoRoot "src-tauri\target\release"
 $exeSrc = Join-Path $releaseDir "wheninrom.exe"
 if (-not (Test-Path $exeSrc)) {
     throw "Expected release executable not found: $exeSrc"
@@ -38,11 +44,11 @@ if (Test-Path $buildDir) {
     }
 }
 
-$loaderCandidates.Add((Join-Path $PSScriptRoot "WebView2Loader.dll"))
+$loaderCandidates.Add((Join-Path $repoRoot "src-tauri\resources\WebView2Loader.dll"))
 
 $loaderSrc = $loaderCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $loaderSrc) {
-    throw "WebView2Loader.dll not found in release output, build artifacts, or repository root."
+    throw "WebView2Loader.dll not found in release output, build artifacts, or src-tauri\resources."
 }
 
 $loaderDst = Join-Path $OutDir "WebView2Loader.dll"
@@ -104,7 +110,7 @@ foreach ($reqDll in $requiredMinGwDlls) {
     }
 }
 
-$datsSrcDir = Join-Path $PSScriptRoot "data\dats"
+$datsSrcDir = Join-Path $repoRoot "data\dats"
 if (Test-Path $datsSrcDir) {
     $datFiles = Get-ChildItem -Path $datsSrcDir -Filter "*.dat" -File -ErrorAction SilentlyContinue
     if ($datFiles -and $datFiles.Count -gt 0) {

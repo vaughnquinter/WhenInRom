@@ -27,7 +27,10 @@ WhenInRom/
 │   │   ├── settings/           # SettingsView + section panels
 │   │   └── modals/             # ActivityModal, DropIngestOverlay, FileOpModal, PreloadModal, QuickJumpModal
 │   └── App.tsx                 # Thin shell wrapping AppProvider + active view + modals
-├── src-tauri/src/              # Backend (Rust)
+├── src-tauri/
+│   ├── resources/
+│   │   └── WebView2Loader.dll  # Fallback DLL used by scripts/build-portable.ps1
+│   └── src/                    # Backend (Rust)
 │   ├── commands/               # Thin #[tauri::command] async handlers (spawn_blocking + AppResult)
 │   ├── services/               # Pure/headless domain services (dat_parser, dat_downloader, scanner/, file_ops/, etc.)
 │   ├── db/                     # SQLite schema, PRAGMA user_version migrations, queries
@@ -37,10 +40,11 @@ WhenInRom/
 │   ├── portable.rs             # PortablePaths, legacy migration, dats/<file> resolution
 │   ├── window_state.rs         # Window geometry persistence & multi-monitor clamp
 │   └── lib.rs                  # Bootstrap, setup, startup sync, invoke_handler!
-├── scripts/cargo-env.ps1       # Resolves Cargo + WinLibs MinGW64 PATH dynamically
-├── build-portable.ps1          # Release build + WebView2Loader.dll & MinGW DLL packaging
-├── run-dev.ps1                 # Dev launcher using scripts/cargo-env.ps1
-└── WebView2Loader.dll          # Root fallback DLL used by build-portable.ps1
+├── scripts/
+│   ├── cargo-env.ps1           # Resolves Cargo + WinLibs MinGW64 PATH dynamically
+│   ├── build-portable.ps1      # Release build + WebView2Loader.dll & MinGW DLL packaging
+│   └── run-dev.ps1             # Dev launcher using scripts/cargo-env.ps1
+└── README.md                   # Project overview and quick-start commands
 ```
 
 ---
@@ -82,10 +86,10 @@ WhenInRom/
 
 - **Portable Data Directory:** `PortablePaths::detect()` resolves `data/` relative to the project root in dev mode and relative to `wheninrom.exe` in release mode (`wheninrom.db`, `dats/`, `webview/`, `window-state.json`).
 - **Portable DAT Paths:** Imported or downloaded DATs are copied into `data/dats/` and stored in SQLite as `"dats/<filename>"`. Always resolve stored DAT paths via `portable::resolve_dat_path()`.
-- **Packaging (`build-portable.ps1`):**
+- **Packaging (`scripts/build-portable.ps1`):**
   - Must work under Windows PowerShell 5.1 (avoid PowerShell 7+ syntax like `?.`).
-  - Must source `scripts/cargo-env.ps1`, verify `npx tauri build --no-bundle` exit code, package `WebView2Loader.dll` (falling back to root `WebView2Loader.dll`), and verify required MinGW runtime DLLs via `objdump.exe`.
-  - Keep `WebView2Loader.dll` at the repository root.
+  - Must source `scripts/cargo-env.ps1`, verify `npx tauri build --no-bundle` exit code, package `WebView2Loader.dll` (falling back to `src-tauri/resources/WebView2Loader.dll`), and verify required MinGW runtime DLLs via `objdump.exe`.
+  - Keep `WebView2Loader.dll` at `src-tauri/resources/WebView2Loader.dll`.
 
 ---
 
@@ -110,11 +114,11 @@ powershell -ExecutionPolicy Bypass -File scripts/cargo-env.ps1 clippy --manifest
 powershell -ExecutionPolicy Bypass -File scripts/cargo-env.ps1 test --manifest-path src-tauri/Cargo.toml --lib
 ```
 
-> **Tip:** If `run-dev.ps1` is currently running and locking `src-tauri\target\debug\wheninrom.exe`, append `--target-dir "$env:TEMP\wheninrom-cargo-verify"` to Cargo commands instead of killing the dev process.
+> **Tip:** If `scripts/run-dev.ps1` is currently running and locking `src-tauri\target\debug\wheninrom.exe`, append `--target-dir "$env:TEMP\wheninrom-cargo-verify"` to Cargo commands instead of killing the dev process.
 
 ### Portable Release Check
 ```powershell
-powershell -ExecutionPolicy Bypass -File build-portable.ps1
+powershell -ExecutionPolicy Bypass -File scripts/build-portable.ps1
 ```
 Verify `release\WhenInRom\wheninrom.exe` and `release\WhenInRom\WebView2Loader.dll` are produced cleanly.
 

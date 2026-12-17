@@ -38,8 +38,9 @@ if (Test-Path $cargoBin) {
 if ($resolvedMingw) {
     $prepend += $resolvedMingw
 }
-if (Test-Path $repoRoot) {
-    $prepend += $repoRoot
+$resourcesDir = Join-Path $repoRoot "src-tauri\resources"
+if (Test-Path $resourcesDir) {
+    $prepend += $resourcesDir
 }
 
 $newParts = @()
