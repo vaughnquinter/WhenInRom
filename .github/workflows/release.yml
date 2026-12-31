@@ -278,10 +278,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         if: needs.prepare-release.outputs.bumped == 'true'
 
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-
       - name: Commit & push version tag (after successful builds)
         if: needs.prepare-release.outputs.bumped == 'true'
         env:
@@ -293,6 +289,10 @@ jobs:
           cargo fetch --manifest-path src-tauri/Cargo.toml --locked
           node scripts/bump-version.mjs "$TARGET_VERSION"
           git push origin HEAD:main "refs/tags/$TAG" --follow-tags
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
 
       - name: Generate SHA256SUMS.txt & publish GitHub Release
         env:
