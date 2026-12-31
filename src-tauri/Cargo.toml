@@ -1,6 +1,6 @@
 [package]
 name = "wheninrom"
-version = "1.0.0"
+version = "2.0.0"
 description = "Clean, modern ROM collection scanner and tracker"
 authors = ["WhenInRom"]
 edition = "2021"
