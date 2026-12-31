@@ -24,3 +24,19 @@ npm run test:rust
 # Run all typecheck, lint, format, and test checks
 npm run check
 ```
+
+## Releases
+
+Version numbers across `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/tauri.conf.json`, `package.json`, and `package-lock.json` are kept in sync with `scripts/bump-version.mjs`.
+
+```powershell
+# Verify all manifest and lockfile versions match
+npm run version:check
+```
+
+- **From GitHub Actions (recommended):** Go to **Actions → Release WhenInRom → Run workflow** on `main` and choose `patch`, `minor`, or `major`. After Windows, Linux, and macOS builds pass, the workflow commits the version bump, pushes the `vX.Y.Z` tag, generates `SHA256SUMS.txt`, and publishes the GitHub Release.
+- **From a local tag:** Run `npm run bump patch` (or `minor`, `major`, or an explicit `X.Y.Z`), then push with:
+
+```powershell
+git push origin main --follow-tags
+```

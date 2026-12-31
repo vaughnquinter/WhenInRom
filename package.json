@@ -17,7 +17,9 @@
     "lint:rust": "powershell -ExecutionPolicy Bypass -File scripts/cargo-env.ps1 clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
     "app:dev": "powershell -ExecutionPolicy Bypass -File scripts/run-dev.ps1",
     "app:build": "powershell -ExecutionPolicy Bypass -File scripts/build-portable.ps1",
-    "check": "npm run typecheck && npm run lint && npm run format:check && npm test && npm run lint:rust && npm run test:rust"
+    "bump": "node scripts/bump-version.mjs",
+    "version:check": "node scripts/bump-version.mjs --check",
+    "check": "npm run version:check && npm run typecheck && npm run lint && npm run format:check && npm test && npm run lint:rust && npm run test:rust"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

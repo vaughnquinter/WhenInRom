@@ -1,0 +1,321 @@
+name: Release WhenInRom
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump level
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      ref: ${{ steps.version.outputs.ref }}
+      bumped: ${{ steps.version.outputs.bumped }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: github.event_name == 'workflow_dispatch'
+
+      - name: Prepare or verify release version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA_VAL: ${{ github.sha }}
+          BUMP_LEVEL: ${{ inputs.bump }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$GITHUB_REF_NAME" != "main" ]; then
+              echo "workflow_dispatch releases must be run from main (got '$GITHUB_REF_NAME')."
+              exit 1
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+            node scripts/bump-version.mjs "$BUMP_LEVEL" --no-git
+            NEW_VERSION=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")
+            NEW_TAG="v$NEW_VERSION"
+            echo "tag=$NEW_TAG" >> "$GITHUB_OUTPUT"
+            echo "version=$NEW_VERSION" >> "$GITHUB_OUTPUT"
+            echo "ref=$GITHUB_SHA_VAL" >> "$GITHUB_OUTPUT"
+            echo "bumped=true" >> "$GITHUB_OUTPUT"
+          else
+            node scripts/bump-version.mjs --check "$GITHUB_REF_NAME"
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "ref=$GITHUB_SHA_VAL" >> "$GITHUB_OUTPUT"
+            echo "bumped=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-windows:
+    needs: [prepare-release]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-release.outputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Apply release version bump (when dispatched)
+        if: needs.prepare-release.outputs.bumped == 'true'
+        shell: pwsh
+        env:
+          TARGET_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/bump-version.mjs "$env:TARGET_VERSION" --no-git
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install frontend dependencies & verify
+        run: |
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm run format:check
+          npm test
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Build portable Windows package & ZIP
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts/build-portable.ps1
+
+      - name: Build NSIS installer
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $updaterConfig = Get-Content -Path "src-tauri/tauri.updater.conf.json" -Raw
+          $hasRealPubkey = $updaterConfig -notmatch "REPLACE_WITH_TAURI_SIGNER_PUBLIC_KEY"
+          if ($env:TAURI_SIGNING_PRIVATE_KEY -and $hasRealPubkey) {
+            npx tauri build --config src-tauri/tauri.updater.conf.json --features updater --bundles nsis
+          } else {
+            npx tauri build --bundles nsis
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage Windows release assets
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-out | Out-Null
+          $portableZips = @(Get-ChildItem -Path "release" -Filter "WhenInRom-*-win64-portable.zip" -File -ErrorAction SilentlyContinue)
+          if ($portableZips.Count -eq 0) {
+            throw "No portable Windows ZIP found in release/"
+          }
+          $nsisInstallers = @(Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -File -ErrorAction SilentlyContinue)
+          if ($nsisInstallers.Count -eq 0) {
+            throw "No NSIS installer found in src-tauri/target/release/bundle/nsis/"
+          }
+          Copy-Item $portableZips.FullName -Destination "release-out/" -Force
+          Copy-Item $nsisInstallers.FullName -Destination "release-out/" -Force
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheninrom-windows
+          path: release-out/*
+
+  build-linux:
+    needs: [prepare-release]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-release.outputs.ref }}
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Apply release version bump (when dispatched)
+        if: needs.prepare-release.outputs.bumped == 'true'
+        env:
+          TARGET_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+          node scripts/bump-version.mjs "$TARGET_VERSION" --no-git
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Build AppImage & deb
+        run: npx tauri build --bundles appimage,deb
+
+      - name: Stage Linux release assets
+        run: |
+          mkdir -p release-out
+          cp src-tauri/target/release/bundle/appimage/*.AppImage release-out/
+          cp src-tauri/target/release/bundle/deb/*.deb release-out/
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheninrom-linux
+          path: release-out/*
+
+  build-macos:
+    needs: [prepare-release]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-release.outputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Apply release version bump (when dispatched)
+        if: needs.prepare-release.outputs.bumped == 'true'
+        env:
+          TARGET_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+          node scripts/bump-version.mjs "$TARGET_VERSION" --no-git
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Build macOS dmg
+        env:
+          CI: "true"
+        run: npx tauri build --bundles dmg
+
+      - name: Stage macOS release assets
+        run: |
+          mkdir -p release-out
+          cp src-tauri/target/release/bundle/dmg/*.dmg release-out/
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wheninrom-macos
+          path: release-out/*
+
+  publish-release:
+    needs: [prepare-release, build-windows, build-linux, build-macos]
+    if: needs.prepare-release.outputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.prepare-release.outputs.bumped == 'true'
+        with:
+          ref: ${{ needs.prepare-release.outputs.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        if: needs.prepare-release.outputs.bumped == 'true'
+        with:
+          node-version: "22"
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: needs.prepare-release.outputs.bumped == 'true'
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Commit & push version tag (after successful builds)
+        if: needs.prepare-release.outputs.bumped == 'true'
+        env:
+          TARGET_VERSION: ${{ needs.prepare-release.outputs.version }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+          node scripts/bump-version.mjs "$TARGET_VERSION"
+          git push origin HEAD:main "refs/tags/$TAG" --follow-tags
+
+      - name: Generate SHA256SUMS.txt & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          mkdir -p publish-stage
+          cp release-assets/wheninrom-windows/* publish-stage/
+          cp release-assets/wheninrom-linux/* publish-stage/
+          cp release-assets/wheninrom-macos/* publish-stage/
+          if [ -z "$(ls -A publish-stage)" ]; then
+            echo "No release assets staged in publish-stage/"
+            exit 1
+          fi
+          (
+            cd publish-stage
+            LC_ALL=C sha256sum -- * > ../SHA256SUMS.txt
+          )
+          mv SHA256SUMS.txt publish-stage/SHA256SUMS.txt
+          cat publish-stage/SHA256SUMS.txt
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" publish-stage/* --clobber
+          else
+            gh release create "$TAG" publish-stage/* --title "$TAG" --generate-notes
+          fi

@@ -58,6 +58,9 @@ if (-not (Test-Path $loaderDst)) {
     throw "Failed to copy WebView2Loader.dll to portable directory: $loaderDst"
 }
 
+$rustcVersion = (& rustc -vV 2>$null) -join "`n"
+$isGnuTarget = $rustcVersion -match "host:\s*\S*-gnu"
+
 $objdump = if ($mingwBin -and (Test-Path (Join-Path $mingwBin "objdump.exe"))) {
     Join-Path $mingwBin "objdump.exe"
 } else {
@@ -65,49 +68,52 @@ $objdump = if ($mingwBin -and (Test-Path (Join-Path $mingwBin "objdump.exe"))) {
     if ($objdumpCmd) { $objdumpCmd.Source } else { $null }
 }
 
-if (-not $objdump -or -not (Test-Path $objdump)) {
-    throw "objdump.exe could not be located; unable to verify required MinGW runtime DLLs."
-}
-
-$dllNames = & $objdump -p $exeSrc |
-    Select-String "DLL Name:\s*(.+)$" |
-    ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() } |
-    Select-Object -Unique
-
-if ($LASTEXITCODE -ne 0) {
-    throw "objdump.exe failed while inspecting $exeSrc"
-}
-
 $copiedRuntimeDlls = [System.Collections.Generic.List[string]]::new()
-foreach ($dll in $dllNames) {
-    $dllPath = $null
-    if ($mingwBin) {
-        $candidate = Join-Path $mingwBin $dll
-        if (Test-Path $candidate) {
-            $dllPath = $candidate
-        }
+if (-not $objdump -or -not (Test-Path $objdump)) {
+    if ($isGnuTarget) {
+        throw "objdump.exe could not be located; unable to verify required MinGW runtime DLLs."
     }
-    if (-not $dllPath) {
-        $resolvedCmd = Get-Command $dll -ErrorAction SilentlyContinue
-        if ($resolvedCmd -and $resolvedCmd.Source -and ($dll -match "^(libgcc|libstdc\+\+|libwinpthread)")) {
-            $dllPath = $resolvedCmd.Source
-        }
-    }
-    if ($dllPath) {
-        $dllDst = Join-Path $OutDir $dll
-        Copy-Item $dllPath $dllDst -Force
-        if (-not (Test-Path $dllDst)) {
-            throw "Failed to copy MinGW runtime DLL: $dllDst"
-        }
-        $copiedRuntimeDlls.Add($dll)
-    }
-}
+    Write-Host "MSVC toolchain detected without objdump.exe; skipping MinGW runtime DLL bundling."
+} else {
+    $dllNames = & $objdump -p $exeSrc |
+        Select-String "DLL Name:\s*(.+)$" |
+        ForEach-Object { $_.Matches[0].Groups[1].Value.Trim() } |
+        Select-Object -Unique
 
-$requiredMinGwDlls = $dllNames | Where-Object { $_ -match "^(libgcc|libstdc\+\+|libwinpthread)" }
-foreach ($reqDll in $requiredMinGwDlls) {
-    $reqDst = Join-Path $OutDir $reqDll
-    if (-not (Test-Path $reqDst)) {
-        throw "Required MinGW runtime DLL missing from portable package: $reqDst"
+    if ($LASTEXITCODE -ne 0) {
+        throw "objdump.exe failed while inspecting $exeSrc"
+    }
+
+    foreach ($dll in $dllNames) {
+        $dllPath = $null
+        if ($mingwBin) {
+            $candidate = Join-Path $mingwBin $dll
+            if (Test-Path $candidate) {
+                $dllPath = $candidate
+            }
+        }
+        if (-not $dllPath) {
+            $resolvedCmd = Get-Command $dll -ErrorAction SilentlyContinue
+            if ($resolvedCmd -and $resolvedCmd.Source -and ($dll -match "^(libgcc|libstdc\+\+|libwinpthread)")) {
+                $dllPath = $resolvedCmd.Source
+            }
+        }
+        if ($dllPath) {
+            $dllDst = Join-Path $OutDir $dll
+            Copy-Item $dllPath $dllDst -Force
+            if (-not (Test-Path $dllDst)) {
+                throw "Failed to copy MinGW runtime DLL: $dllDst"
+            }
+            $copiedRuntimeDlls.Add($dll)
+        }
+    }
+
+    $requiredMinGwDlls = $dllNames | Where-Object { $_ -match "^(libgcc|libstdc\+\+|libwinpthread)" }
+    foreach ($reqDll in $requiredMinGwDlls) {
+        $reqDst = Join-Path $OutDir $reqDll
+        if (-not (Test-Path $reqDst)) {
+            throw "Required MinGW runtime DLL missing from portable package: $reqDst"
+        }
     }
 }
 
