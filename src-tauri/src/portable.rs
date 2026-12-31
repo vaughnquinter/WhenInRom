@@ -346,7 +346,7 @@ pub fn resolve_dat_path(dats_dir: &Path, stored: &str) -> PathBuf {
     if direct.exists() {
         return direct;
     }
-    if let Some(file_name) = direct.file_name().and_then(|s| s.to_str()) {
+    if let Some(file_name) = stored.rsplit(['\\', '/']).next().filter(|s| !s.is_empty()) {
         let candidate = dats_dir.join(file_name);
         if candidate.exists() {
             return candidate;
