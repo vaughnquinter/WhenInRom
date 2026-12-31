@@ -48,7 +48,7 @@ pub fn reveal_in_file_manager(raw_path: &str) -> AppResult<()> {
             .args(["-R", clean_path])
             .spawn()
             .map_err(|e| AppError::ExternalTool(format!("Failed to open Finder: {}", e)))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
@@ -79,7 +79,7 @@ pub fn open_folder(dir: &Path) -> AppResult<()> {
             .arg(dir)
             .spawn()
             .map_err(|e| AppError::ExternalTool(format!("Failed to open folder: {}", e)))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
