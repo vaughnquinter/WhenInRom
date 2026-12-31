@@ -1,5 +1,13 @@
+pub mod collections;
+pub mod converter;
 pub mod file_ops;
+pub mod integrations;
+pub mod jobs;
+pub mod launcher;
+pub mod media;
+pub mod metadata;
 pub mod roms;
 pub mod scanning;
 pub mod settings;
 pub mod systems;
+pub mod tools;

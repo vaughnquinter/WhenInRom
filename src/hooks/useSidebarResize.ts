@@ -15,9 +15,9 @@ interface UseSidebarResizeOptions {
 
 export function useSidebarResize({
   storageKey = "wheninrom.sidebar.width",
-  defaultWidth = 272,
-  minWidth = 220,
-  maxWidth = 520,
+  defaultWidth = 248,
+  minWidth = 210,
+  maxWidth = 380,
 }: UseSidebarResizeOptions = {}) {
   const clampWidth = useCallback(
     (value: number) => Math.min(maxWidth, Math.max(minWidth, value)),

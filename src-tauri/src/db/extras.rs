@@ -93,8 +93,9 @@ impl Database {
                 .collect::<Vec<_>>()
                 .join(", ");
             let q = format!(
-                "SELECT r.crc, r.system_id, s.name, r.game_name, r.status
-                 FROM dat_roms r
+                "SELECT r.crc, r.system_id, s.name, g.name, r.status
+                 FROM roms r
+                 JOIN games g ON g.id = r.game_id
                  JOIN systems s ON s.id = r.system_id
                  WHERE r.crc IN ({})",
                 placeholders
@@ -125,8 +126,9 @@ impl Database {
                 .collect::<Vec<_>>()
                 .join(", ");
             let q = format!(
-                "SELECT r.sha1, r.system_id, s.name, r.game_name, r.status
-                 FROM dat_roms r
+                "SELECT r.sha1, r.system_id, s.name, g.name, r.status
+                 FROM roms r
+                 JOIN games g ON g.id = r.game_id
                  JOIN systems s ON s.id = r.system_id
                  WHERE r.sha1 IN ({})",
                 placeholders

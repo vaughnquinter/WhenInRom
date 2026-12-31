@@ -169,6 +169,7 @@ pub fn inspect_loose_file(
             disc_num: None,
             disc_rev: None,
             disc_title: None,
+            verified_format: Some("loose".to_string()),
         });
     }
 
@@ -283,10 +284,124 @@ pub fn inspect_loose_file(
         disc_num: None,
         disc_rev: None,
         disc_title: None,
+        verified_format: Some("loose".to_string()),
     })
 }
 
-pub fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> usize {
+pub struct FullHashResult {
+    pub size: i64,
+    pub crc: String,
+    pub md5: String,
+    pub sha1: String,
+    pub headerless_size: Option<i64>,
+    pub headerless_crc: Option<String>,
+    pub headerless_md5: Option<String>,
+    pub headerless_sha1: Option<String>,
+}
+
+pub fn hash_reader_full<R: Read + ?Sized>(
+    reader: &mut R,
+    ext: &str,
+    known_size: Option<i64>,
+) -> std::io::Result<FullHashResult> {
+    let mut header_buf = [0u8; 512];
+    let head_read = read_up_to(reader, &mut header_buf);
+
+    let effective_size = known_size.unwrap_or(head_read as i64);
+    let header_skip = detect_rom_header_skip(ext, effective_size, &header_buf[..head_read]);
+    let swap_mode = if header_skip == 0 {
+        N64SwapMode::detect(&header_buf[..head_read])
+    } else {
+        N64SwapMode::None
+    };
+
+    let mut total_bytes: i64 = head_read as i64;
+    let mut crc_full = Crc32Hasher::new();
+    let mut md5_full = Md5::new();
+    let mut sha1_full = Sha1::new();
+
+    crc_full.update(&header_buf[..head_read]);
+    md5_full.update(&header_buf[..head_read]);
+    sha1_full.update(&header_buf[..head_read]);
+
+    let mut crc_hl = Crc32Hasher::new();
+    let mut md5_hl = Md5::new();
+    let mut sha1_hl = Sha1::new();
+    let mut swapped_hasher =
+        (swap_mode != N64SwapMode::None).then(|| SwappedHasher::new(swap_mode));
+
+    if header_skip > 0 && head_read > header_skip {
+        let slice = &header_buf[header_skip..head_read];
+        crc_hl.update(slice);
+        md5_hl.update(slice);
+        sha1_hl.update(slice);
+    }
+    if let Some(ref mut sh) = swapped_hasher {
+        sh.update(&header_buf[..head_read]);
+    }
+
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        total_bytes += n as i64;
+        let chunk = &buf[..n];
+        crc_full.update(chunk);
+        md5_full.update(chunk);
+        sha1_full.update(chunk);
+
+        if header_skip > 0 {
+            crc_hl.update(chunk);
+            md5_hl.update(chunk);
+            sha1_hl.update(chunk);
+        }
+        if let Some(ref mut sh) = swapped_hasher {
+            sh.update(chunk);
+        }
+    }
+
+    let (hl_size, hl_crc, hl_md5, hl_sha1) = if header_skip > 0 && total_bytes > header_skip as i64
+    {
+        (
+            Some(total_bytes - header_skip as i64),
+            Some(format!("{:08x}", crc_hl.finalize())),
+            Some(hex::encode(md5_hl.finalize())),
+            Some(hex::encode(sha1_hl.finalize())),
+        )
+    } else if let Some(sh) = swapped_hasher {
+        let (scrc, smd5, ssha1) = sh.finalize();
+        (Some(total_bytes), Some(scrc), Some(smd5), Some(ssha1))
+    } else {
+        (None, None, None, None)
+    };
+
+    Ok(FullHashResult {
+        size: total_bytes,
+        crc: format!("{:08x}", crc_full.finalize()),
+        md5: hex::encode(md5_full.finalize()),
+        sha1: hex::encode(sha1_full.finalize()),
+        headerless_size: hl_size,
+        headerless_crc: hl_crc,
+        headerless_md5: hl_md5,
+        headerless_sha1: hl_sha1,
+    })
+}
+
+pub fn hash_loose_file_full(path: &Path) -> std::io::Result<FullHashResult> {
+    let file = File::open(path)?;
+    let size = file.metadata()?.len() as i64;
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+    hash_reader_full(&mut reader, &ext, Some(size))
+}
+
+pub fn read_up_to<R: Read + ?Sized>(reader: &mut R, buf: &mut [u8]) -> usize {
     let mut total = 0;
     while total < buf.len() {
         match reader.read(&mut buf[total..]) {

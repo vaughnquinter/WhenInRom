@@ -1,0 +1,269 @@
+[
+  {
+    "projectName": "Ship of Harkinian",
+    "kind": "decomp",
+    "systemCatalogId": "n64",
+    "title": "Legend of Zelda, The - Ocarina of Time",
+    "homepageUrl": "https://www.shipofharkinian.com/",
+    "hashes": [
+      { "sha1": "ad69c91157f6705e8ab06c79fe08aad47bb57ba7", "crc": "d6a1a43f", "n64Id": "NZLE", "requirementLabel": "USA (v1.0) / Debug PAL" },
+      { "sha1": "41b3bdc48d98c48529219919015a1af22f5057c2", "crc": "f034001a", "n64Id": "NZLP", "requirementLabel": "Europe (Rev 1) / GameCube MQ" }
+    ]
+  },
+  {
+    "projectName": "2Ship2Harkinian",
+    "kind": "decomp",
+    "systemCatalogId": "n64",
+    "title": "Legend of Zelda, The - Majora's Mask",
+    "homepageUrl": "https://github.com/HarbourMasters/2ship2harkinian",
+    "hashes": [
+      { "sha1": "d6133ace5afaa0882cf214cf88daba39e266c078", "crc": "b428d8a7", "n64Id": "NZSE", "requirementLabel": "USA (v1.0)" }
+    ]
+  },
+  {
+    "projectName": "Zelda 64: Recompiled",
+    "kind": "recomp",
+    "systemCatalogId": "n64",
+    "title": "Legend of Zelda, The - Majora's Mask",
+    "homepageUrl": "https://github.com/Zelda64Recomp/Zelda64Recomp",
+    "hashes": [
+      { "sha1": "d6133ace5afaa0882cf214cf88daba39e266c078", "crc": "b428d8a7", "n64Id": "NZSE", "requirementLabel": "USA (v1.0)" }
+    ]
+  },
+  {
+    "projectName": "Super Mario 64 PC Port (sm64ex)",
+    "kind": "decomp",
+    "systemCatalogId": "n64",
+    "title": "Super Mario 64",
+    "homepageUrl": "https://github.com/sm64pc/sm64ex",
+    "hashes": [
+      { "sha1": "9bef1128717f958171a4afac3ed78ee2bb4e86ce", "crc": "3ce60709", "n64Id": "NSME", "requirementLabel": "USA (z64)" }
+    ]
+  },
+  {
+    "projectName": "Mario Kart 64: Recompiled",
+    "kind": "recomp",
+    "systemCatalogId": "n64",
+    "title": "Mario Kart 64",
+    "homepageUrl": "https://github.com/HarbourMasters/SpaghettiKart",
+    "hashes": [
+      { "sha1": "579c48e211ae952530ffc8738709f078d5dd215e", "crc": "3e5055b6", "n64Id": "NKTE", "requirementLabel": "USA" }
+    ]
+  },
+  {
+    "projectName": "Star Fox 64: Recompiled",
+    "kind": "recomp",
+    "systemCatalogId": "n64",
+    "title": "Star Fox 64",
+    "homepageUrl": "https://github.com/sonicdcer/Starfox64Recomp",
+    "hashes": [
+      { "sha1": "09f0d105f476b00efa5303a3ebc42e60a7753b7a", "crc": "09f0d105", "n64Id": "NFXE", "requirementLabel": "USA (Rev 1)" }
+    ]
+  },
+  {
+    "projectName": "Goemon 64: Recompiled",
+    "kind": "recomp",
+    "systemCatalogId": "n64",
+    "title": "Mystical Ninja Starring Goemon",
+    "homepageUrl": "https://github.com/klorfmorf/Goemon64Recomp",
+    "hashes": [
+      { "n64Id": "NG5E", "requirementLabel": "USA" }
+    ]
+  },
+  {
+    "projectName": "Banjo: Recompiled",
+    "kind": "recomp",
+    "systemCatalogId": "n64",
+    "title": "Banjo-Kazooie",
+    "homepageUrl": "https://github.com/BanjoRecomp/BanjoRecomp",
+    "hashes": [
+      { "sha1": "1fe1632098865f639e22c11b9a81ee8f29c75d7a", "n64Id": "NBKE", "requirementLabel": "USA (Rev 0)" }
+    ]
+  },
+  {
+    "projectName": "Perfect Dark PC Port",
+    "kind": "decomp",
+    "systemCatalogId": "n64",
+    "title": "Perfect Dark",
+    "homepageUrl": "https://github.com/fgsfdsfgs/perfect_dark",
+    "hashes": [
+      { "sha1": "af87344d4108b28868823c979825343f7141f2d9", "n64Id": "NPDE", "requirementLabel": "USA (Rev 1)" }
+    ]
+  },
+  {
+    "projectName": "Dinosaur Planet: Recompiled",
+    "kind": "recomp",
+    "systemCatalogId": "n64",
+    "title": "Dinosaur Planet",
+    "homepageUrl": "https://github.com/DinosaurPlanetRecomp/dino-recomp",
+    "hashes": [
+      { "requirementLabel": "2000-12-01 Prototype" }
+    ]
+  },
+  {
+    "projectName": "Paper Mario PC (papermario-dx)",
+    "kind": "decomp",
+    "systemCatalogId": "n64",
+    "title": "Paper Mario",
+    "homepageUrl": "https://github.com/pmret/papermario",
+    "hashes": [
+      { "sha1": "3837f44cda784b466c9a2d99df70d77c322b97a0", "n64Id": "NMQE", "requirementLabel": "USA" }
+    ]
+  },
+  {
+    "projectName": "OpenGOAL (Jak and Daxter)",
+    "kind": "decomp",
+    "systemCatalogId": "ps2",
+    "title": "Jak and Daxter - The Precursor Legacy",
+    "homepageUrl": "https://opengoal.dev/",
+    "hashes": [
+      { "discSerial": "SCUS-97124", "requirementLabel": "USA (Black Label / Greatest Hits)" }
+    ]
+  },
+  {
+    "projectName": "OpenGOAL (Jak II)",
+    "kind": "decomp",
+    "systemCatalogId": "ps2",
+    "title": "Jak II",
+    "homepageUrl": "https://opengoal.dev/",
+    "hashes": [
+      { "discSerial": "SCUS-97265", "requirementLabel": "USA" }
+    ]
+  },
+  {
+    "projectName": "OpenGOAL (Jak 3)",
+    "kind": "decomp",
+    "systemCatalogId": "ps2",
+    "title": "Jak 3",
+    "homepageUrl": "https://opengoal.dev/",
+    "hashes": [
+      { "discSerial": "SCUS-97330", "requirementLabel": "USA" }
+    ]
+  },
+  {
+    "projectName": "Zelda3 (ALttP)",
+    "kind": "decomp",
+    "systemCatalogId": "snes",
+    "title": "Legend of Zelda, The - A Link to the Past",
+    "homepageUrl": "https://github.com/snesrev/zelda3",
+    "hashes": [
+      { "sha1": "6d4f10a8b10e10dbe624cb23cf03b88bb8252973", "crc": "777aac2f", "requirementLabel": "USA" }
+    ]
+  },
+  {
+    "projectName": "Super Metroid (sm)",
+    "kind": "decomp",
+    "systemCatalogId": "snes",
+    "title": "Super Metroid",
+    "homepageUrl": "https://github.com/snesrev/sm",
+    "hashes": [
+      { "sha1": "da957f0d63d14cb441d215462904c4fa8519c613", "crc": "d63ed5f8", "requirementLabel": "Japan, USA (En,Ja)" }
+    ]
+  },
+  {
+    "projectName": "Sonic 3 A.I.R.",
+    "kind": "source_port",
+    "systemCatalogId": "genesis",
+    "title": "Sonic & Knuckles + Sonic The Hedgehog 3",
+    "homepageUrl": "https://sonic3air.org/",
+    "hashes": [
+      { "sha1": "2f169a473a1728a49c0e658e882b129797028e0d", "requirementLabel": "Sonic 3 & Knuckles (World)" }
+    ]
+  },
+  {
+    "projectName": "RSDKv4 (Sonic 1 Decomp)",
+    "kind": "decomp",
+    "systemCatalogId": "genesis",
+    "title": "Sonic The Hedgehog",
+    "homepageUrl": "https://github.com/RSDKModding/RSDKv4-Decompilation",
+    "hashes": []
+  },
+  {
+    "projectName": "DevilutionX (Diablo)",
+    "kind": "source_port",
+    "systemCatalogId": "psx",
+    "title": "Diablo",
+    "homepageUrl": "https://github.com/diasurgical/DevilutionX",
+    "hashes": [
+      { "discSerial": "SLUS-00619", "requirementLabel": "USA" }
+    ]
+  },
+  {
+    "projectName": "OpenLara (Tomb Raider)",
+    "kind": "source_port",
+    "systemCatalogId": "psx",
+    "title": "Tomb Raider",
+    "homepageUrl": "https://github.com/XProger/OpenLara",
+    "hashes": [
+      { "discSerial": "SLUS-00152", "requirementLabel": "USA" }
+    ]
+  },
+  {
+    "projectName": "Ship of Harkinian (GC)",
+    "kind": "decomp",
+    "systemCatalogId": "gc",
+    "title": "Legend of Zelda, The - Ocarina of Time Master Quest",
+    "homepageUrl": "https://www.shipofharkinian.com/",
+    "hashes": [
+      { "discSerial": "D43E01", "requirementLabel": "USA" }
+    ]
+  },
+  {
+    "projectName": "Sonic Unleashed Recompiled",
+    "kind": "recomp",
+    "systemCatalogId": "xbox360",
+    "title": "Sonic Unleashed",
+    "homepageUrl": "https://github.com/hedge-dev/UnleashedRecomp",
+    "hashes": []
+  },
+  {
+    "projectName": "WipEout Rewrite",
+    "kind": "decomp",
+    "systemCatalogId": "psx",
+    "title": "WipEout",
+    "homepageUrl": "https://github.com/phoboslab/wipeout-rewrite",
+    "hashes": [
+      { "discSerial": "SCUS-94301", "requirementLabel": "USA" }
+    ]
+  },
+  {
+    "projectName": "OpenDriver2",
+    "kind": "source_port",
+    "systemCatalogId": "psx",
+    "title": "Driver 2 - The Wheelman Is Back",
+    "homepageUrl": "https://github.com/OpenDriver2/REDRIVER2",
+    "hashes": [
+      { "discSerial": "SLUS-01161", "requirementLabel": "USA (Rev 1)" }
+    ]
+  },
+  {
+    "projectName": "F-Zero GX / Super Monkey Ball (Community Ports)",
+    "kind": "decomp",
+    "systemCatalogId": "gc",
+    "title": "Super Monkey Ball",
+    "homepageUrl": "https://github.com/camthesaxman/smb-decomp",
+    "hashes": [
+      { "discSerial": "GMBE8P", "requirementLabel": "USA" }
+    ]
+  },
+  {
+    "projectName": "Zelda - Link's Awakening DX HD / LADX",
+    "kind": "decomp",
+    "systemCatalogId": "gbc",
+    "title": "Legend of Zelda, The - Link's Awakening DX",
+    "homepageUrl": "https://github.com/zladx/LADX-Disassembly",
+    "hashes": [
+      { "sha1": "d90ac17e9bf17b6c61624ad9f05447bdb5efc01a", "requirementLabel": "USA, Europe (Rev 2)" }
+    ]
+  },
+  {
+    "projectName": "Pedestal (Four Swords Recompiled)",
+    "kind": "recomp",
+    "systemCatalogId": "gba",
+    "title": "Legend of Zelda, The - A Link to the Past & Four Swords",
+    "homepageUrl": "https://github.com/Jyhsus/Pedestal",
+    "hashes": [
+      { "sha1": "a272055abbbf6c26b0cd54c87395d01699589161", "crc": "8e91cd13", "requirementLabel": "USA (GBA)" }
+    ]
+  }
+]

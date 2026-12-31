@@ -77,3 +77,52 @@ export async function pickSaveExportPath(
   });
   return selected ?? null;
 }
+
+export async function pickSaveDiagnosticsPath(
+  defaultFileName = "wheninrom-diagnostics.log"
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await save({
+    title: "Export Diagnostics Log",
+    defaultPath: defaultFileName,
+    filters: [
+      {
+        name: "Log / Text Files",
+        extensions: ["log", "txt"],
+      },
+    ],
+  });
+  return selected ?? null;
+}
+
+export async function pickExecutable(title = "Select Executable"): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await open({
+    multiple: false,
+    title,
+    filters: [
+      {
+        name: "Executables",
+        extensions: ["exe", "app", "AppImage", "sh", "bat", "cmd", "*"],
+      },
+    ],
+  });
+  if (!selected || Array.isArray(selected)) return null;
+  return selected;
+}
+
+export async function pickCoreFile(title = "Select Emulator Core"): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await open({
+    multiple: false,
+    title,
+    filters: [
+      {
+        name: "Libretro Cores",
+        extensions: ["dll", "so", "dylib"],
+      },
+    ],
+  });
+  if (!selected || Array.isArray(selected)) return null;
+  return selected;
+}

@@ -1,136 +1,188 @@
-import { useEffect, useRef, useState } from "react";
-import { Check, CheckCircle2, Copy, ExternalLink, FolderOpen, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle2, Cpu, FolderOpen, Search, Trophy } from "lucide-react";
 import { formatBytes } from "../../domain/formatters";
 import { useVirtualRows } from "../../hooks/useVirtualRows";
-import type { RomEntryView, SystemSummary } from "../../types";
+import type { GameEntryView, SystemSummary } from "../../types";
 import { ClassificationBadge, StatusBadge } from "../common/Badges";
+
+export type GameSortColumn = "name" | "region" | "status" | "format" | "size" | "ra" | "port";
 
 interface RomTableProps {
   system: SystemSummary;
-  roms: RomEntryView[];
+  games: GameEntryView[];
   loading: boolean;
+  loadingMore: boolean;
+  hasMore: boolean;
   resetKey: string;
   statusFilter: string;
+  raFilter: string;
+  portFilter: string;
   hasNonStatusFilters: boolean;
   hasAnyFilters: boolean;
-  rowLimit: number | null;
+  sortBy: GameSortColumn;
+  sortDir: "asc" | "desc";
+  selectedIds: Set<number>;
+  allSelected: boolean;
+  onSort: (col: GameSortColumn) => void;
+  onToggleSelect: (gameId: number, shiftKey: boolean) => void;
+  onToggleSelectAll: () => void;
+  onInspect: (gameId: number) => void;
   onLoadMore: () => void;
-  onLoadAll: () => void;
   onClearFilters: () => void;
   onLinkFolder: () => void;
-  onRevealPath: (path: string) => void;
-  onCopyText: (text: string, label?: string) => void;
-  onRowContextMenu: (x: number, y: number, rom: RomEntryView) => void;
 }
 
 export function RomTable({
   system,
-  roms,
+  games,
   loading,
+  loadingMore,
+  hasMore,
   resetKey,
   statusFilter,
+  raFilter,
+  portFilter,
   hasNonStatusFilters,
   hasAnyFilters,
-  rowLimit,
+  sortBy,
+  sortDir,
+  selectedIds,
+  allSelected,
+  onSort,
+  onToggleSelect,
+  onToggleSelectAll,
+  onInspect,
   onLoadMore,
-  onLoadAll,
   onClearFilters,
   onLinkFolder,
-  onRevealPath,
-  onCopyText,
-  onRowContextMenu,
 }: RomTableProps) {
-  const [copiedId, setCopiedId] = useState<number | null>(null);
-  const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
-
   const { scrollRef, startIdx, endIdx, topPad, bottomPad } = useVirtualRows({
-    totalCount: roms.length,
-    rowHeight: 52,
+    totalCount: games.length,
+    rowHeight: 46,
     resetKey,
   });
-  const visibleRoms = roms.slice(startIdx, endIdx);
+  const visibleGames = games.slice(startIdx, endIdx);
 
-  const handleCopyCrc = (id: number, crc: string) => {
-    onCopyText(crc);
-    setCopiedId(id);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
+  const showRaCol = raFilter !== "all" || games.some((g) => Boolean(g.raGameId));
+  const showPortCol = portFilter !== "all" || games.some((g) => Boolean(g.pcPortStatus));
+  const colSpan = 6 + (showRaCol ? 1 : 0) + (showPortCol ? 1 : 0);
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (hasMore && !loadingMore && el.scrollTop + el.clientHeight >= el.scrollHeight - 400) {
+      onLoadMore();
     }
-    copyTimerRef.current = window.setTimeout(() => {
-      copyTimerRef.current = null;
-      setCopiedId(null);
-    }, 1500);
+  };
+
+  const renderSortHeader = (col: GameSortColumn, label: string, alignRight = false) => {
+    const active = sortBy === col;
+    return (
+      <button
+        type="button"
+        onClick={() => onSort(col)}
+        className={`inline-flex items-center gap-1 hover:text-ink-primary transition-colors cursor-pointer ${
+          alignRight ? "justify-end w-full" : ""
+        } ${active ? "text-ink-primary" : ""}`}
+      >
+        <span>{label}</span>
+        {active &&
+          (sortDir === "asc" ? (
+            <ArrowUp className="w-3 h-3 text-indigo-400" />
+          ) : (
+            <ArrowDown className="w-3 h-3 text-indigo-400" />
+          ))}
+      </button>
+    );
   };
 
   return (
-    <div ref={scrollRef} className="flex-1 overflow-auto">
+    <div ref={scrollRef} onScroll={handleScroll} className="flex-1 overflow-auto">
       <table className="w-full text-left border-collapse">
-        <thead className="sticky top-0 bg-zinc-950/95 backdrop-blur border-b border-zinc-800 text-[11px] font-semibold uppercase tracking-wider text-zinc-500 z-10">
+        <thead className="sticky top-0 bg-surface-base/95 backdrop-blur border-b border-border-subtle text-[11px] font-semibold uppercase tracking-wider text-ink-muted z-10">
           <tr>
-            <th className="py-3 pl-8 pr-4 w-28">Status</th>
-            <th className="py-3 px-4">Game / ROM</th>
-            <th className="py-3 px-4 w-32">Region</th>
-            <th className="py-3 px-4 w-24 text-right">Size</th>
-            <th className="py-3 px-4 w-32">CRC32</th>
-            <th className="py-3 pl-4 pr-8">Matched File</th>
+            <th className="py-2.5 pl-6 pr-2 w-10">
+              <input
+                type="checkbox"
+                checked={allSelected && games.length > 0}
+                onChange={onToggleSelectAll}
+                aria-label="Select all loaded games"
+                className="rounded border-border-strong accent-indigo-600 cursor-pointer"
+              />
+            </th>
+            <th className="py-2.5 px-3 w-28">{renderSortHeader("status", "Status")}</th>
+            <th className="py-2.5 px-3">{renderSortHeader("name", "Game Title")}</th>
+            <th className="py-2.5 px-3 w-28">{renderSortHeader("region", "Region")}</th>
+            <th className="py-2.5 px-3 w-20">{renderSortHeader("format", "Format")}</th>
+            <th
+              className={`py-2.5 px-3 ${!showRaCol && !showPortCol ? "pr-6" : ""} w-24 text-right`}
+            >
+              {renderSortHeader("size", "Size", true)}
+            </th>
+            {showRaCol && (
+              <th className="py-2.5 px-3 w-16 text-center">{renderSortHeader("ra", "RA")}</th>
+            )}
+            {showPortCol && (
+              <th className="py-2.5 pl-3 pr-6 w-16 text-center">
+                {renderSortHeader("port", "Port")}
+              </th>
+            )}
           </tr>
         </thead>
-        <tbody className="divide-y divide-zinc-800/50 text-xs">
-          {loading && roms.length === 0 ? (
+        <tbody className="divide-y divide-border-subtle text-xs">
+          {loading && games.length === 0 ? (
             <tr>
-              <td colSpan={6} className="py-12 text-center text-zinc-500">
-                Loading ROM catalog...
+              <td colSpan={colSpan} className="py-12 text-center text-ink-muted">
+                Loading game catalog...
               </td>
             </tr>
-          ) : roms.length === 0 ? (
+          ) : games.length === 0 ? (
             <tr>
-              <td colSpan={6} className="py-14 px-8 text-center">
+              <td colSpan={colSpan} className="py-14 px-8 text-center">
                 {statusFilter === "bad_hash" && !hasNonStatusFilters ? (
                   <div className="inline-flex flex-col items-center gap-2">
-                    <CheckCircle2 className="w-7 h-7 text-emerald-400" />
-                    <p className="text-sm font-medium text-zinc-200">0 Hash Mismatches</p>
-                    <p className="text-xs text-zinc-500">
-                      All matched ROMs in {system.name} pass hash verification.
+                    <CheckCircle2 className="w-7 h-7 text-emerald-500" />
+                    <p className="text-sm font-medium text-ink-primary">
+                      0 Mismatches or Unverified
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      All matched games in {system.name} pass verification.
                     </p>
                   </div>
                 ) : statusFilter === "missing" && !hasNonStatusFilters && system.haveCount > 0 ? (
                   <div className="inline-flex flex-col items-center gap-2">
-                    <CheckCircle2 className="w-7 h-7 text-amber-400" />
-                    <p className="text-sm font-medium text-zinc-200">Nothing Missing!</p>
-                    <p className="text-xs text-zinc-500">100% of {system.name} is verified.</p>
+                    <CheckCircle2 className="w-7 h-7 text-amber-500" />
+                    <p className="text-sm font-medium text-ink-primary">Nothing Missing!</p>
+                    <p className="text-xs text-ink-muted">100% of {system.name} is owned.</p>
                   </div>
                 ) : !system.romFolder && statusFilter === "have" && !hasNonStatusFilters ? (
                   <div className="inline-flex flex-col items-center gap-3">
-                    <FolderOpen className="w-7 h-7 text-zinc-500" />
+                    <FolderOpen className="w-7 h-7 text-ink-muted" />
                     <div className="space-y-1">
-                      <p className="text-sm font-medium text-zinc-200">No ROM folder linked yet</p>
-                      <p className="text-xs text-zinc-500">
-                        Link a folder and scan to verify your {system.name} ROMs.
+                      <p className="text-sm font-medium text-ink-primary">
+                        No ROM folder linked yet
+                      </p>
+                      <p className="text-xs text-ink-muted">
+                        Link a folder and scan to verify your {system.name} collection.
                       </p>
                     </div>
                     <button
+                      type="button"
                       onClick={onLinkFolder}
-                      className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition-colors cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium cursor-pointer"
                     >
                       Link ROM Folder
                     </button>
                   </div>
                 ) : (
                   <div className="inline-flex flex-col items-center gap-2.5">
-                    <Search className="w-6 h-6 text-zinc-600" />
-                    <p className="text-xs text-zinc-400">No ROMs match the current filters.</p>
+                    <Search className="w-6 h-6 text-ink-muted" />
+                    <p className="text-xs text-ink-secondary">
+                      No games match the current filters.
+                    </p>
                     {hasAnyFilters && (
                       <button
+                        type="button"
                         onClick={onClearFilters}
-                        className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-300 transition-colors cursor-pointer"
+                        className="px-3 py-1.5 rounded-xl bg-surface-card hover:bg-surface-hover border border-border-subtle text-xs font-medium text-ink-primary cursor-pointer"
                       >
                         Clear Filters
                       </button>
@@ -143,88 +195,141 @@ export function RomTable({
             <>
               {topPad > 0 && (
                 <tr style={{ height: topPad }} aria-hidden="true">
-                  <td colSpan={6} />
+                  <td colSpan={colSpan} />
                 </tr>
               )}
-              {visibleRoms.map((rom) => (
-                <tr
-                  key={rom.id}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    onRowContextMenu(e.clientX, e.clientY, rom);
-                  }}
-                  className="hover:bg-zinc-900/50 transition-colors"
-                >
-                  <td className="py-2.5 pl-8 pr-4">
-                    <StatusBadge status={rom.status} />
-                  </td>
-                  <td className="py-2.5 px-4">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="font-medium text-zinc-100">{rom.gameName}</span>
-                      {rom.classification !== "retail" && (
-                        <ClassificationBadge type={rom.classification} />
-                      )}
-                    </div>
-                    {rom.romName !== rom.gameName && (
-                      <div className="text-[11px] text-zinc-500">{rom.romName}</div>
-                    )}
-                  </td>
-                  <td className="py-2.5 px-4">
-                    <span className="px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-300">
-                      {rom.region}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-4 text-right tabular-nums text-zinc-400">
-                    {formatBytes(rom.size)}
-                  </td>
-                  <td className="py-2.5 px-4 font-mono text-[11px] text-zinc-400">
-                    <div>
-                      {rom.crc ? (
-                        <button
-                          onClick={() => handleCopyCrc(rom.id, rom.crc!)}
-                          className="inline-flex items-center gap-1 hover:text-zinc-200 cursor-pointer"
-                          title="Copy expected DAT CRC32"
-                        >
-                          {rom.crc.toUpperCase()}
-                          {copiedId === rom.id ? (
-                            <Check className="w-3 h-3 text-emerald-400" />
-                          ) : (
-                            <Copy className="w-3 h-3 opacity-40" />
-                          )}
-                        </button>
-                      ) : (
-                        "—"
-                      )}
-                    </div>
-                    {rom.status === "bad_hash" && rom.matchedCrc && (
-                      <div className="text-[10px] text-rose-400/90 mt-0.5">
-                        File: {rom.matchedCrc.toUpperCase()}
-                      </div>
-                    )}
-                  </td>
-                  <td className="py-2.5 pl-4 pr-8 max-w-xs text-zinc-400">
-                    {rom.matchedFilePath ? (
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate" title={rom.matchedFilePath}>
-                          {rom.matchedFilePath}
+              {visibleGames.map((game) => {
+                const selected = selectedIds.has(game.id);
+                const badgeStatus: "have" | "missing" | "bad_hash" =
+                  game.status === "have"
+                    ? "have"
+                    : game.status === "bad_hash"
+                      ? "bad_hash"
+                      : "missing";
+
+                return (
+                  <tr
+                    key={game.id}
+                    onClick={() => onInspect(game.id)}
+                    style={{ height: "var(--row-height)" }}
+                    className={`cursor-pointer transition-colors ${
+                      selected ? "bg-indigo-500/10" : "hover:bg-surface-hover/60"
+                    }`}
+                  >
+                    <td
+                      className="py-2 pl-6 pr-2"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleSelect(game.id, e.shiftKey);
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selected}
+                        onChange={() => {}}
+                        aria-label={`Select ${game.name}`}
+                        className="rounded border-border-strong accent-indigo-600 cursor-pointer"
+                      />
+                    </td>
+                    <td className="py-2 px-3">
+                      {game.status === "partial" ? (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/15 text-sky-400 border border-sky-500/30 tabular-nums">
+                          {game.matchedRomCount}/{game.romCount}
                         </span>
-                        <button
-                          onClick={() => onRevealPath(rom.matchedFilePath!)}
-                          title="Reveal in Explorer"
-                          className="p-1 rounded hover:bg-zinc-800 text-zinc-500 hover:text-zinc-200 shrink-0 cursor-pointer"
-                        >
-                          <ExternalLink className="w-3 h-3" />
-                        </button>
+                      ) : (
+                        <StatusBadge
+                          status={badgeStatus}
+                          mismatchReason={game.primaryMismatchReason}
+                          matchMethod={game.primaryMatchMethod}
+                        />
+                      )}
+                    </td>
+                    <td className="py-2 px-3">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-medium text-ink-primary truncate">{game.name}</span>
+                        {game.classification !== "retail" && (
+                          <ClassificationBadge type={game.classification} />
+                        )}
+                        {game.romCount > 1 && game.status !== "partial" && (
+                          <span className="text-[10px] font-mono text-ink-muted shrink-0">
+                            {game.romCount}t
+                          </span>
+                        )}
                       </div>
-                    ) : (
-                      <span className="text-zinc-600">—</span>
+                    </td>
+                    <td className="py-2 px-3">
+                      <span className="px-2 py-0.5 rounded bg-surface-card border border-border-subtle text-[10px] text-ink-secondary truncate inline-block max-w-[100px]">
+                        {game.region}
+                      </span>
+                    </td>
+                    <td className="py-2 px-3">
+                      {game.primaryFormat ? (
+                        <span className="px-1.5 py-0.5 rounded bg-surface-hover text-[10px] font-mono uppercase text-ink-secondary">
+                          {game.primaryFormat}
+                        </span>
+                      ) : (
+                        <span className="text-ink-muted">—</span>
+                      )}
+                    </td>
+                    <td
+                      className={`py-2 px-3 ${!showRaCol && !showPortCol ? "pr-6" : ""} text-right tabular-nums text-ink-secondary`}
+                    >
+                      {formatBytes(game.totalSize)}
+                    </td>
+                    {showRaCol && (
+                      <td className="py-2 px-3 text-center">
+                        {game.raGameId ? (
+                          <span
+                            title={
+                              game.raStatus === "wrong_revision"
+                                ? `RA available (${game.raAchievementCount ?? 0} ach) — wrong revision`
+                                : `${game.raAchievementCount ?? 0} RetroAchievements`
+                            }
+                            className="inline-flex items-center gap-0.5 tabular-nums text-[10px]"
+                          >
+                            <Trophy
+                              className={`w-3.5 h-3.5 ${
+                                game.raStatus === "wrong_revision"
+                                  ? "text-amber-500/50"
+                                  : "text-amber-500"
+                              }`}
+                            />
+                            {game.raAchievementCount ? (
+                              <span className="text-ink-muted">{game.raAchievementCount}</span>
+                            ) : null}
+                          </span>
+                        ) : (
+                          <span className="text-ink-muted">—</span>
+                        )}
+                      </td>
                     )}
-                  </td>
-                </tr>
-              ))}
+                    {showPortCol && (
+                      <td className="py-2 pl-3 pr-6 text-center">
+                        {game.pcPortStatus ? (
+                          <span title={`Native PC Port: ${game.pcPortStatus.replace(/_/g, " ")}`}>
+                            <Cpu
+                              className={`w-3.5 h-3.5 inline ${
+                                game.pcPortStatus === "installed_ready"
+                                  ? "text-emerald-400"
+                                  : game.pcPortStatus === "rom_verified_ready"
+                                    ? "text-indigo-400"
+                                    : game.pcPortStatus === "wrong_revision"
+                                      ? "text-amber-400"
+                                      : "text-ink-muted"
+                              }`}
+                            />
+                          </span>
+                        ) : (
+                          <span className="text-ink-muted">—</span>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                );
+              })}
               {bottomPad > 0 && (
                 <tr style={{ height: bottomPad }} aria-hidden="true">
-                  <td colSpan={6} />
+                  <td colSpan={colSpan} />
                 </tr>
               )}
             </>
@@ -232,21 +337,8 @@ export function RomTable({
         </tbody>
       </table>
 
-      {rowLimit !== null && roms.length >= rowLimit && (
-        <div className="py-4 px-8 border-t border-zinc-800/60 flex items-center justify-center gap-3">
-          <button
-            onClick={onLoadMore}
-            className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 transition-colors cursor-pointer"
-          >
-            Load 500 more (showing {roms.length.toLocaleString()})
-          </button>
-          <button
-            onClick={onLoadAll}
-            className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer"
-          >
-            Load all
-          </button>
-        </div>
+      {loadingMore && (
+        <div className="py-4 text-center text-xs text-ink-muted">Loading more games...</div>
       )}
     </div>
   );

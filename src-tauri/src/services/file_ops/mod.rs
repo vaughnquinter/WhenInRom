@@ -1,9 +1,10 @@
-pub mod copy_verified;
 pub mod extras_ops;
 pub mod ingest;
+pub mod journal;
 pub mod organize;
 pub mod rename;
 pub mod sidecars;
+pub mod trash_ops;
 
 use crate::error::{AppError, AppResult};
 use std::collections::HashSet;

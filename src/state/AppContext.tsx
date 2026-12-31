@@ -4,7 +4,7 @@ import { showWindow } from "../api/window";
 import { countExtrasByClassification } from "../domain/extras";
 import { useGlobalShortcuts } from "../hooks/useGlobalShortcuts";
 import { useLocalStorageState } from "../hooks/useLocalStorageState";
-import type { ExtraFileView, NavTab, ScanProgress, SystemSummary } from "../types";
+import type { ExtraFileView, LibraryMode, NavTab, ScanProgress, SystemSummary } from "../types";
 import { AppContext, type AppContextValue } from "./context";
 import { useCollectionActions } from "./useCollectionActions";
 import { useDropIngest } from "./useDropIngest";
@@ -22,6 +22,7 @@ function isValidNavTab(value: unknown): value is NavTab {
     kind === "overview" ||
     kind === "missing" ||
     kind === "extras" ||
+    kind === "collection" ||
     kind === "settings" ||
     kind === "system"
   );
@@ -40,10 +41,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
   const [showEmptyFolders, setShowEmptyFolders] = useState(true);
   const [oneG1rEnabled, setOneG1rEnabled] = useState(false);
+  const [libraryMode, setLibraryMode] = useState<LibraryMode>("managed");
+  const [mainRomFolder, setMainRomFolder] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const [preloadOpen, setPreloadOpen] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+  const [externalFolderModalOpen, setExternalFolderModalOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<SystemSummary | null>(null);
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
@@ -79,10 +83,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [reportError]);
 
+  const loadLibrarySettings = useCallback(async () => {
+    try {
+      const s = await tauriApi.getSettings();
+      setShowEmptyFolders(!s.hideEmptyConsoles);
+      setOneG1rEnabled(s.oneG1rEnabled);
+      setLibraryMode(s.libraryMode ?? "managed");
+      setMainRomFolder(s.mainRomFolder ?? "");
+    } catch {
+      // Ignore settings read failures during background refresh
+    }
+  }, []);
+
   const refreshCollection = useCallback(async () => {
-    await loadSystems();
+    await Promise.all([loadSystems(), loadLibrarySettings()]);
     bumpRefresh();
-  }, [loadSystems, bumpRefresh]);
+  }, [loadSystems, loadLibrarySettings, bumpRefresh]);
 
   const fetchExtrasForVersion = useCallback(async (version: number) => {
     if (extrasInFlightRef.current) return;
@@ -146,6 +162,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!active) return;
         setShowEmptyFolders(!s.hideEmptyConsoles);
         setOneG1rEnabled(s.oneG1rEnabled);
+        setLibraryMode(s.libraryMode ?? "managed");
+        setMainRomFolder(s.mainRomFolder ?? "");
       })
       .catch(() => {});
 
@@ -176,6 +194,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return undefined;
   }, [activeTab.kind, refreshKey, fetchExtrasForVersion]);
 
+  const dropIngest = useDropIngest({
+    onComplete: refreshCollection,
+    onError: reportError,
+    onClearError: clearError,
+  });
+
   const actions = useCollectionActions({
     systems,
     showEmptyFolders,
@@ -185,10 +209,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setSystems,
     setShowEmptyFolders,
     setOneG1rEnabled,
+    setLibraryMode,
+    setMainRomFolder,
     setIsScanning,
     setScanProgress,
     setActiveTab,
     setDeleteTarget,
+    openIngestPreview: dropIngest.openIngestPreview,
     loadSystems,
     bumpRefresh,
     pushToast,
@@ -210,12 +237,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     onNotice: handleNotice,
     onError: reportError,
     onSetRawError: setError,
-  });
-
-  const dropIngest = useDropIngest({
-    onComplete: refreshCollection,
-    onError: reportError,
-    onClearError: clearError,
   });
 
   useGlobalShortcuts({
@@ -240,6 +261,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setActiveTab,
       showEmptyFolders,
       oneG1rEnabled,
+      libraryMode,
+      mainRomFolder,
       refreshKey,
       refreshCollection,
       isScanning,
@@ -255,6 +278,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setActivityOpen,
       quickJumpOpen,
       setQuickJumpOpen,
+      externalFolderModalOpen,
+      setExternalFolderModalOpen,
       deleteTarget,
       setDeleteTarget,
       ...dropIngest,
@@ -273,6 +298,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setActiveTab,
       showEmptyFolders,
       oneG1rEnabled,
+      libraryMode,
+      mainRomFolder,
       refreshKey,
       refreshCollection,
       isScanning,
@@ -285,6 +312,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       preloadOpen,
       activityOpen,
       quickJumpOpen,
+      externalFolderModalOpen,
       deleteTarget,
       dropIngest,
       fileOp,

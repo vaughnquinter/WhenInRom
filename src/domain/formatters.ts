@@ -43,3 +43,14 @@ export function formatEpoch(secsStr: string): string {
     minute: "2-digit",
   });
 }
+
+export function formatDuration(secs: number | null | undefined): string {
+  if (secs == null || !Number.isFinite(secs) || secs <= 0) return "0m";
+  if (secs < 60) return "< 1m";
+  const totalMins = Math.floor(secs / 60);
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours === 0) return `${mins}m`;
+  if (mins === 0) return `${hours}h`;
+  return `${hours}h ${mins}m`;
+}

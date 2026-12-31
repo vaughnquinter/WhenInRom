@@ -1,8 +1,13 @@
 import { createContext, useContext } from "react";
 import type {
   ExtraFileView,
+  FolderMappingInput,
+  IngestOptions,
+  IngestPreview,
   IngestProgress,
   IngestResult,
+  IngestTransferMode,
+  LibraryMode,
   NavTab,
   OnboardingSetupRequest,
   OrganizeOptions,
@@ -10,7 +15,7 @@ import type {
   SystemSummary,
 } from "../types";
 import type { FileOpModalState } from "./useFileOpModal";
-import type { ToastItem, ToastTone } from "./useToasts";
+import type { ToastAction, ToastItem, ToastTone } from "./useToasts";
 
 export interface AppContextValue {
   systems: SystemSummary[];
@@ -25,6 +30,8 @@ export interface AppContextValue {
   setActiveTab: (tab: NavTab) => void;
   showEmptyFolders: boolean;
   oneG1rEnabled: boolean;
+  libraryMode: LibraryMode;
+  mainRomFolder: string;
   refreshKey: number;
   refreshCollection: () => Promise<void>;
 
@@ -34,7 +41,7 @@ export interface AppContextValue {
   clearError: () => void;
 
   toasts: ToastItem[];
-  pushToast: (message: string, tone?: ToastTone) => void;
+  pushToast: (message: string, tone?: ToastTone, action?: ToastAction) => void;
   dismissToast: (id: number) => void;
 
   preloadOpen: boolean;
@@ -43,16 +50,43 @@ export interface AppContextValue {
   setActivityOpen: (open: boolean) => void;
   quickJumpOpen: boolean;
   setQuickJumpOpen: (open: boolean) => void;
+  externalFolderModalOpen: boolean;
+  setExternalFolderModalOpen: (open: boolean) => void;
   deleteTarget: SystemSummary | null;
   setDeleteTarget: (sys: SystemSummary | null) => void;
 
   isDraggingDrop: boolean;
   ingesting: boolean;
+  previewLoading: boolean;
+  applyingIngest: boolean;
   ingestProgress: IngestProgress | null;
+  ingestPreview: IngestPreview | null;
+  ingestInitialTransferMode: IngestTransferMode | null;
+  ingestError: string | null;
   ingestResult: IngestResult | null;
   showIngestDetails: boolean;
   setShowIngestDetails: (show: boolean) => void;
   dismissIngestResult: () => void;
+  openIngestPreview: (
+    paths: string[],
+    hooks?: {
+      initialTransferMode?: IngestTransferMode;
+      onApplied?: (res: IngestResult) => void;
+    }
+  ) => Promise<IngestPreview | null>;
+  confirmIngestPlan: (
+    options: IngestOptions,
+    selectedItemIds: number[]
+  ) => Promise<IngestResult | null>;
+  cancelIngestPreview: () => void;
+  ingestPaths: (
+    paths: string[],
+    options?: {
+      showDetails?: boolean;
+      initialTransferMode?: IngestTransferMode;
+      onApplied?: (res: IngestResult) => void;
+    }
+  ) => Promise<IngestResult | null>;
 
   fileOpModal: FileOpModalState;
   closeFileOpModal: () => void;
@@ -74,6 +108,11 @@ export interface AppContextValue {
   handleImportDatPackFolder: () => Promise<void>;
   handlePreloadDats: (catalogIds: string[]) => Promise<void>;
   handlePickMainFolder: () => Promise<void>;
+  handleImportRomsFolder: () => Promise<void>;
+  handleApplyExternalFolderMappings: (
+    mainFolder: string,
+    mappings: FolderMappingInput[]
+  ) => Promise<boolean>;
   handleLoadSample: () => Promise<void>;
   handleLinkFolder: (systemId: number) => Promise<void>;
   handleScanSystem: (systemId: number) => Promise<void>;
@@ -86,7 +125,10 @@ export interface AppContextValue {
   handleCancelOperation: () => Promise<void>;
   handleRevealInExplorer: (path: string) => Promise<void>;
   handleCopyText: (text: string, label?: string) => Promise<void>;
-  handleRunOnboardingSetup: (request: OnboardingSetupRequest) => Promise<boolean>;
+  handleRunOnboardingSetup: (
+    request: OnboardingSetupRequest,
+    importFolderAfterSetup?: string | null
+  ) => Promise<boolean>;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

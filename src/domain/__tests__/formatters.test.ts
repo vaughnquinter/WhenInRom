@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   formatBytes,
+  formatDuration,
   formatEpoch,
   formatPercent,
   formatTailPath,
@@ -68,5 +69,16 @@ describe("formatEpoch", () => {
     const formatted = formatEpoch("1700000000");
     expect(formatted).not.toBe("1700000000");
     expect(formatted.length).toBeGreaterThan(0);
+  });
+});
+
+describe("formatDuration", () => {
+  it("formats play-time durations cleanly", () => {
+    expect(formatDuration(null)).toBe("0m");
+    expect(formatDuration(0)).toBe("0m");
+    expect(formatDuration(30)).toBe("< 1m");
+    expect(formatDuration(120)).toBe("2m");
+    expect(formatDuration(3600)).toBe("1h");
+    expect(formatDuration(5400)).toBe("1h 30m");
   });
 });

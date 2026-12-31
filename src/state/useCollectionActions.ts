@@ -3,6 +3,11 @@ import { pickDatFiles, pickDatPackZip, pickFolder, pickSingleDatFile } from "../
 import { parseAppError, tauriApi } from "../api/tauri";
 import type {
   DiscoverResult,
+  FolderMappingInput,
+  IngestPreview,
+  IngestResult,
+  IngestTransferMode,
+  LibraryMode,
   NavTab,
   OnboardingSetupRequest,
   ScanProgress,
@@ -19,10 +24,19 @@ interface UseCollectionActionsOptions {
   setSystems: (systems: SystemSummary[]) => void;
   setShowEmptyFolders: (show: boolean) => void;
   setOneG1rEnabled: (enabled: boolean) => void;
+  setLibraryMode: (mode: LibraryMode) => void;
+  setMainRomFolder: (folder: string) => void;
   setIsScanning: (scanning: boolean) => void;
   setScanProgress: (progress: ScanProgress | null) => void;
   setActiveTab: (tab: NavTab) => void;
   setDeleteTarget: (sys: SystemSummary | null) => void;
+  openIngestPreview: (
+    paths: string[],
+    hooks?: {
+      initialTransferMode?: IngestTransferMode;
+      onApplied?: (res: IngestResult) => void;
+    }
+  ) => Promise<IngestPreview | null>;
   loadSystems: () => Promise<void>;
   bumpRefresh: () => void;
   pushToast: (message: string, tone?: ToastTone) => void;
@@ -39,10 +53,13 @@ export function useCollectionActions({
   setSystems,
   setShowEmptyFolders,
   setOneG1rEnabled,
+  setLibraryMode,
+  setMainRomFolder,
   setIsScanning,
   setScanProgress,
   setActiveTab,
   setDeleteTarget,
+  openIngestPreview,
   loadSystems,
   bumpRefresh,
   pushToast,
@@ -402,19 +419,80 @@ export function useCollectionActions({
     [pushToast]
   );
 
+  const handleImportRomsFolder = useCallback(async () => {
+    try {
+      const folder = await pickFolder("Select ROM Folder to Import");
+      if (!folder) return;
+      await openIngestPreview([folder]);
+    } catch (e) {
+      reportError(e);
+    }
+  }, [openIngestPreview, reportError]);
+
+  const handleApplyExternalFolderMappings = useCallback(
+    async (mainFolder: string, mappings: FolderMappingInput[]): Promise<boolean> => {
+      setIsScanning(true);
+      clearError();
+      try {
+        const updated = await tauriApi.applyExternalFolderMappings(mainFolder, mappings);
+        setSystems(updated);
+        setLibraryMode("external");
+        setMainRomFolder(mainFolder);
+        bumpRefresh();
+        pushToast(`Linked ${mappings.length} console folder${mappings.length === 1 ? "" : "s"}.`);
+        return true;
+      } catch (e) {
+        reportError(e);
+        return false;
+      } finally {
+        setIsScanning(false);
+        setScanProgress(null);
+      }
+    },
+    [
+      setIsScanning,
+      clearError,
+      setSystems,
+      setLibraryMode,
+      setMainRomFolder,
+      bumpRefresh,
+      pushToast,
+      reportError,
+      setScanProgress,
+    ]
+  );
+
   const handleRunOnboardingSetup = useCallback(
-    async (request: OnboardingSetupRequest): Promise<boolean> => {
+    async (
+      request: OnboardingSetupRequest,
+      importFolderAfterSetup?: string | null
+    ): Promise<boolean> => {
       try {
         setIsScanning(true);
         clearError();
         const updated = await tauriApi.runOnboardingSetup(request);
         setSystems(updated);
         setOneG1rEnabled(request.oneG1rEnabled);
-        setShowEmptyFolders(request.mode === "fresh");
+        setShowEmptyFolders(true);
+        setLibraryMode(request.mode);
+        void tauriApi
+          .getSettings()
+          .then((s) => {
+            setLibraryMode(s.libraryMode ?? request.mode);
+            setMainRomFolder(s.mainRomFolder);
+          })
+          .catch(() => {});
         bumpRefresh();
         pushToast(
           `Collection ready — tracking ${updated.length} system${updated.length === 1 ? "" : "s"}.`
         );
+        if (importFolderAfterSetup && importFolderAfterSetup.trim().length > 0) {
+          window.setTimeout(() => {
+            void openIngestPreview([importFolderAfterSetup], {
+              initialTransferMode: "copy",
+            });
+          }, 100);
+        }
         return true;
       } catch (e) {
         reportError(e);
@@ -431,8 +509,11 @@ export function useCollectionActions({
       setSystems,
       setOneG1rEnabled,
       setShowEmptyFolders,
+      setLibraryMode,
+      setMainRomFolder,
       bumpRefresh,
       pushToast,
+      openIngestPreview,
       reportError,
       loadSystems,
       setScanProgress,
@@ -447,6 +528,8 @@ export function useCollectionActions({
     handleImportDatPackFolder,
     handlePreloadDats,
     handlePickMainFolder,
+    handleImportRomsFolder,
+    handleApplyExternalFolderMappings,
     handleLoadSample,
     handleLinkFolder,
     handleScanSystem,

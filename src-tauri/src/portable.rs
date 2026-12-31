@@ -6,6 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct PortablePaths {
     pub data_dir: PathBuf,
     pub dats_dir: PathBuf,
+    pub tools_dir: PathBuf,
+    pub media_dir: PathBuf,
+    pub logs_dir: PathBuf,
     pub db_path: PathBuf,
     pub webview_dir: PathBuf,
     pub window_state_path: PathBuf,
@@ -13,15 +16,34 @@ pub struct PortablePaths {
 }
 
 impl PortablePaths {
+    pub fn is_portable_mode(&self) -> bool {
+        is_portable_mode_detected()
+    }
+
+    pub fn portable_root(&self) -> PathBuf {
+        self.data_dir
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(resolve_portable_root)
+    }
+
     pub fn detect() -> Self {
         let root = resolve_portable_root();
         let data_dir = root.join("data");
+        let roms_dir = if is_portable_mode_detected() {
+            root.join("ROMs")
+        } else {
+            default_installed_roms_dir(&root)
+        };
         Self {
             dats_dir: data_dir.join("dats"),
+            tools_dir: data_dir.join("tools"),
+            media_dir: data_dir.join("media"),
+            logs_dir: data_dir.join("logs"),
             db_path: data_dir.join("wheninrom.db"),
             webview_dir: data_dir.join("webview"),
             window_state_path: data_dir.join("window-state.json"),
-            roms_dir: root.join("ROMs"),
+            roms_dir,
             data_dir,
         }
     }
@@ -29,12 +51,18 @@ impl PortablePaths {
     pub fn ensure_dirs(&self) -> AppResult<()> {
         std::fs::create_dir_all(&self.data_dir)?;
         std::fs::create_dir_all(&self.dats_dir)?;
+        std::fs::create_dir_all(&self.tools_dir)?;
+        std::fs::create_dir_all(&self.media_dir)?;
+        std::fs::create_dir_all(&self.logs_dir)?;
         std::fs::create_dir_all(&self.webview_dir)?;
         Ok(())
     }
 
     pub fn configure_webview_env(&self) {
-        std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &self.webview_dir);
+        #[cfg(target_os = "windows")]
+        {
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &self.webview_dir);
+        }
     }
 
     pub fn migrate_legacy_db_files(&self) {
@@ -54,16 +82,216 @@ impl PortablePaths {
     }
 }
 
+pub fn is_portable_mode_detected() -> bool {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let has_marker = exe_dir.join("portable.mode").is_file();
+            #[cfg(target_os = "windows")]
+            {
+                let pf_dirs: Vec<String> = ["PROGRAMFILES", "PROGRAMFILES(X86)", "ProgramW6432"]
+                    .iter()
+                    .filter_map(|k| std::env::var(k).ok())
+                    .collect();
+                let local_app_data = std::env::var("LOCALAPPDATA").ok();
+                return is_portable_mode_for_dir(
+                    exe_dir,
+                    has_marker,
+                    &pf_dirs,
+                    local_app_data.as_deref(),
+                );
+            }
+            #[cfg(target_os = "macos")]
+            {
+                return is_portable_mode_for_unix(exe_dir, has_marker, true, None);
+            }
+            #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+            {
+                let appimage = std::env::var("APPIMAGE").ok();
+                return is_portable_mode_for_unix(exe_dir, has_marker, false, appimage.as_deref());
+            }
+        }
+    }
+    true
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_portable_mode_for_dir(
+    exe_dir: &Path,
+    has_portable_marker: bool,
+    program_files_dirs: &[String],
+    local_app_data: Option<&str>,
+) -> bool {
+    if is_dev_target_exe(exe_dir) || has_portable_marker {
+        return true;
+    }
+    if is_inside_any_prefix(exe_dir, program_files_dirs) {
+        return false;
+    }
+    if let Some(local) = local_app_data {
+        if is_inside_any_prefix(exe_dir, &[local.to_string()]) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(any(not(target_os = "windows"), test))]
+fn is_portable_mode_for_unix(
+    exe_dir: &Path,
+    has_portable_marker: bool,
+    is_macos: bool,
+    appimage_env: Option<&str>,
+) -> bool {
+    if is_dev_target_exe(exe_dir) {
+        return true;
+    }
+    if is_macos {
+        let lower = exe_dir.to_string_lossy().to_ascii_lowercase();
+        if lower.contains(".app/contents/macos") {
+            return false;
+        }
+        return has_portable_marker;
+    }
+    if appimage_env.is_some_and(|v| !v.trim().is_empty()) {
+        return false;
+    }
+    let dir_str = exe_dir.to_string_lossy();
+    if dir_str.starts_with("/tmp/.mount_")
+        || dir_str == "/usr"
+        || dir_str.starts_with("/usr/")
+        || dir_str == "/opt"
+        || dir_str.starts_with("/opt/")
+        || dir_str == "/app"
+        || dir_str.starts_with("/app/")
+    {
+        return false;
+    }
+    has_portable_marker
+}
+
+fn default_installed_roms_dir(fallback_root: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            if !profile.trim().is_empty() {
+                return PathBuf::from(profile)
+                    .join("Documents")
+                    .join("WhenInRom")
+                    .join("ROMs");
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.trim().is_empty() {
+                return PathBuf::from(home)
+                    .join("Documents")
+                    .join("WhenInRom")
+                    .join("ROMs");
+            }
+        }
+    }
+    fallback_root.join("ROMs")
+}
+
+fn is_dev_target_exe(exe_dir: &Path) -> bool {
+    if let Some(target_dir) = exe_dir.parent() {
+        if target_dir.file_name().and_then(|s| s.to_str()) == Some("target") {
+            if let Some(src_tauri_dir) = target_dir.parent() {
+                if src_tauri_dir.file_name().and_then(|s| s.to_str()) == Some("src-tauri") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_inside_any_prefix(dir: &Path, prefixes: &[String]) -> bool {
+    let lower = dir
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    for raw in prefixes {
+        let prefix = raw
+            .trim()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        if prefix.is_empty() {
+            continue;
+        }
+        if lower == prefix || lower.starts_with(&format!("{prefix}\\")) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn resolve_portable_root() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
-            if let Some(target_dir) = exe_dir.parent() {
-                if target_dir.file_name().and_then(|s| s.to_str()) == Some("target") {
-                    if let Some(src_tauri_dir) = target_dir.parent() {
-                        if src_tauri_dir.file_name().and_then(|s| s.to_str()) == Some("src-tauri") {
-                            if let Some(project_root) = src_tauri_dir.parent() {
-                                return project_root.to_path_buf();
-                            }
+            if is_dev_target_exe(exe_dir) {
+                if let Some(project_root) = exe_dir
+                    .parent()
+                    .and_then(Path::parent)
+                    .and_then(Path::parent)
+                {
+                    return project_root.to_path_buf();
+                }
+            }
+            let has_marker = exe_dir.join("portable.mode").is_file();
+            #[cfg(target_os = "windows")]
+            {
+                let pf_dirs: Vec<String> = ["PROGRAMFILES", "PROGRAMFILES(X86)", "ProgramW6432"]
+                    .iter()
+                    .filter_map(|k| std::env::var(k).ok())
+                    .collect();
+                let local_app_data = std::env::var("LOCALAPPDATA").ok();
+                if !is_portable_mode_for_dir(
+                    exe_dir,
+                    has_marker,
+                    &pf_dirs,
+                    local_app_data.as_deref(),
+                ) {
+                    if let Some(local) = local_app_data {
+                        if !local.trim().is_empty() {
+                            return PathBuf::from(local).join("WhenInRom");
+                        }
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                if !is_portable_mode_for_unix(exe_dir, has_marker, true, None) {
+                    if let Ok(home) = std::env::var("HOME") {
+                        if !home.trim().is_empty() {
+                            return PathBuf::from(home)
+                                .join("Library")
+                                .join("Application Support")
+                                .join("WhenInRom");
+                        }
+                    }
+                }
+            }
+            #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+            {
+                let appimage = std::env::var("APPIMAGE").ok();
+                if !is_portable_mode_for_unix(exe_dir, has_marker, false, appimage.as_deref()) {
+                    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+                        if !xdg.trim().is_empty() {
+                            return PathBuf::from(xdg).join("WhenInRom");
+                        }
+                    }
+                    if let Ok(home) = std::env::var("HOME") {
+                        if !home.trim().is_empty() {
+                            return PathBuf::from(home)
+                                .join(".local")
+                                .join("share")
+                                .join("WhenInRom");
                         }
                     }
                 }
@@ -80,7 +308,12 @@ pub fn resolve_tool_path(configured: &str, candidates: &[&str]) -> String {
         return trimmed.to_string();
     }
     let root = resolve_portable_root();
+    let data_tools = root.join("data").join("tools");
     for name in candidates {
+        let in_data_tools = data_tools.join(name);
+        if in_data_tools.exists() {
+            return in_data_tools.display().to_string();
+        }
         let in_tools = root.join("tools").join(name);
         if in_tools.exists() {
             return in_tools.display().to_string();
@@ -89,6 +322,9 @@ pub fn resolve_tool_path(configured: &str, candidates: &[&str]) -> String {
         if next_to_exe.exists() {
             return next_to_exe.display().to_string();
         }
+    }
+    if let Some(found) = crate::services::platform::find_in_path(candidates) {
+        return found.display().to_string();
     }
     trimmed.to_string()
 }
@@ -167,10 +403,10 @@ pub fn migrate_legacy_app_data(legacy_dir: &Path, data_dir: &Path, dats_dir: &Pa
         }
     }
 
-    eprintln!(
-        "[WhenInRom] Migrated existing data from {} to {}",
-        legacy_dir.display(),
-        data_dir.display()
+    tracing::info!(
+        from = %legacy_dir.display(),
+        to = %data_dir.display(),
+        "Migrated existing data directory"
     );
 }
 
@@ -201,5 +437,103 @@ mod tests {
             resolve_dat_path(&dats_dir, "C:\\old\\path\\Nintendo - SNES.dat"),
             inside
         );
+    }
+
+    #[test]
+    fn detects_portable_vs_installed_modes() {
+        let pf = vec![
+            r"C:\Program Files".to_string(),
+            r"C:\Program Files (x86)".to_string(),
+        ];
+        let local = Some(r"C:\Users\Alice\AppData\Local");
+
+        assert!(is_portable_mode_for_dir(
+            Path::new(r"E:\Projects\WhenInRom\src-tauri\target\debug"),
+            false,
+            &pf,
+            local
+        ));
+        assert!(is_portable_mode_for_dir(
+            Path::new(r"C:\Users\Alice\AppData\Local\WhenInRom"),
+            true,
+            &pf,
+            local
+        ));
+        assert!(!is_portable_mode_for_dir(
+            Path::new(r"C:\Program Files\WhenInRom"),
+            false,
+            &pf,
+            local
+        ));
+        assert!(!is_portable_mode_for_dir(
+            Path::new(r"C:\Users\Alice\AppData\Local\WhenInRom"),
+            false,
+            &pf,
+            local
+        ));
+        assert!(is_portable_mode_for_dir(
+            Path::new(r"D:\Portable\WhenInRom"),
+            false,
+            &pf,
+            local
+        ));
+    }
+
+    #[test]
+    fn detects_portable_vs_installed_modes_on_unix() {
+        assert!(is_portable_mode_for_unix(
+            Path::new("/home/dev/WhenInRom/src-tauri/target/debug"),
+            false,
+            false,
+            None
+        ));
+        assert!(!is_portable_mode_for_unix(
+            Path::new("/Applications/WhenInRom.app/Contents/MacOS"),
+            false,
+            true,
+            None
+        ));
+        assert!(!is_portable_mode_for_unix(
+            Path::new("/Applications/WhenInRom.app/Contents/MacOS"),
+            true,
+            true,
+            None
+        ));
+        assert!(is_portable_mode_for_unix(
+            Path::new("/Volumes/USB/WhenInRom"),
+            true,
+            true,
+            None
+        ));
+        assert!(!is_portable_mode_for_unix(
+            Path::new("/home/alice/Applications"),
+            true,
+            false,
+            Some("/home/alice/Applications/WhenInRom.AppImage")
+        ));
+        assert!(!is_portable_mode_for_unix(
+            Path::new("/tmp/.mount_WhenIn123/usr/bin"),
+            true,
+            false,
+            None
+        ));
+        assert!(!is_portable_mode_for_unix(
+            Path::new("/usr/bin"),
+            false,
+            false,
+            None
+        ));
+        assert!(!is_portable_mode_for_unix(
+            Path::new("/home/alice/wheninrom"),
+            false,
+            false,
+            None
+        ));
+        assert!(is_portable_mode_for_unix(
+            Path::new("/home/alice/wheninrom"),
+            true,
+            false,
+            None
+        ));
     }
 }

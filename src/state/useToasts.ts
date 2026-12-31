@@ -2,15 +2,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 export type ToastTone = "success" | "info" | "error";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastItem {
   id: number;
   message: string;
   tone: ToastTone;
+  action?: ToastAction;
 }
 
-export function useToasts(durationMs = 4500) {
+export function useToasts() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const nextToastIdRef = useRef(1);
+  const nextIdRef = useRef(1);
   const timersRef = useRef<Map<number, number>>(new Map());
 
   const dismissToast = useCallback((id: number) => {
@@ -23,31 +29,28 @@ export function useToasts(durationMs = 4500) {
   }, []);
 
   const pushToast = useCallback(
-    (message: string, tone: ToastTone = "success") => {
-      const id = nextToastIdRef.current++;
-      setToasts((prev) => [...prev.slice(-3), { id, message, tone }]);
-      const timer = window.setTimeout(() => {
-        timersRef.current.delete(id);
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, durationMs);
+    (message: string, tone: ToastTone = "info", action?: ToastAction) => {
+      const id = nextIdRef.current++;
+      setToasts((prev) => [...prev.slice(-3), { id, message, tone, action }]);
+      const timer = window.setTimeout(
+        () => {
+          timersRef.current.delete(id);
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        },
+        action ? 7000 : 4000
+      );
       timersRef.current.set(id, timer);
     },
-    [durationMs]
+    []
   );
 
   useEffect(() => {
     const timers = timersRef.current;
     return () => {
-      for (const timer of timers.values()) {
-        window.clearTimeout(timer);
-      }
+      timers.forEach((timer) => window.clearTimeout(timer));
       timers.clear();
     };
   }, []);
 
-  return {
-    toasts,
-    pushToast,
-    dismissToast,
-  };
+  return { toasts, pushToast, dismissToast };
 }

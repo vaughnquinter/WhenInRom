@@ -10,7 +10,8 @@ impl Database {
         let mut stmt = self.conn.prepare(
             "SELECT file_path, archive_member, file_size, mtime_secs, cand_size,
                     crc, md5, sha1, headerless_size, headerless_crc, headerless_md5,
-                    headerless_sha1, disc_game_id, disc_num, disc_rev, disc_title
+                    headerless_sha1, disc_game_id, disc_num, disc_rev, disc_title,
+                    verified_format
              FROM scan_cache",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -48,6 +49,7 @@ impl Database {
                 disc_num: disc_num_i.and_then(|v| u8::try_from(v).ok()),
                 disc_rev: disc_rev_i.and_then(|v| u8::try_from(v).ok()),
                 disc_title: row.get(15)?,
+                verified_format: row.get(16)?,
             };
             Ok((file_path, file_size, mtime_secs, cand))
         })?;
@@ -72,8 +74,9 @@ impl Database {
                 "INSERT INTO scan_cache (
                     file_path, archive_member, file_size, mtime_secs, cand_size,
                     crc, md5, sha1, headerless_size, headerless_crc, headerless_md5,
-                    headerless_sha1, disc_game_id, disc_num, disc_rev, disc_title
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    headerless_sha1, disc_game_id, disc_num, disc_rev, disc_title,
+                    verified_format
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             )?;
 
             for (file_path, file_size, mtime_secs, cands) in entries {
@@ -96,6 +99,7 @@ impl Database {
                         c.disc_num.map(|v| v as i64),
                         c.disc_rev.map(|v| v as i64),
                         c.disc_title,
+                        c.verified_format,
                     ])?;
                 }
             }

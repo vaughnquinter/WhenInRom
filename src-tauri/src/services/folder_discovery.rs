@@ -1,11 +1,9 @@
-use crate::db::Database;
-use crate::error::lock_mutex;
+use crate::db::DbPool;
 use crate::models::SystemSummary;
 use crate::services::catalog::match_folder_to_catalog;
 use crate::services::scanner::filters::is_ignored_dir;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 pub fn folder_contains_files(folder: &str) -> bool {
     let p = Path::new(folder);
@@ -163,19 +161,17 @@ pub fn scan_populated_alias_folders(main_folder: &str) -> HashMap<String, PathBu
     populated_by_system
 }
 
-pub fn reconcile_alias_folders_unlocked(db_arc: &Arc<Mutex<Database>>) -> bool {
-    let (main_folder, mut systems) = {
-        let Ok(db) = lock_mutex(db_arc) else {
-            return false;
-        };
-        let main_folder = match db.get_settings() {
-            Ok(s) if !s.main_rom_folder.trim().is_empty() => s.main_rom_folder,
-            _ => return false,
-        };
-        let Ok(systems) = db.get_systems() else {
-            return false;
-        };
-        (main_folder, systems)
+pub fn reconcile_alias_folders_unlocked(db_pool: &DbPool) -> bool {
+    let (main_folder, mut systems) = match db_pool.read(|db| {
+        let settings = db.get_settings()?;
+        if settings.library_mode == "managed" || settings.main_rom_folder.trim().is_empty() {
+            return Ok((String::new(), Vec::new()));
+        }
+        let systems = db.get_systems()?;
+        Ok((settings.main_rom_folder, systems))
+    }) {
+        Ok((m, s)) if !m.trim().is_empty() => (m, s),
+        _ => return false,
     };
 
     populate_folder_status(&mut systems);
@@ -187,7 +183,7 @@ pub fn reconcile_alias_folders_unlocked(db_arc: &Arc<Mutex<Database>>) -> bool {
     let updates: Vec<(i64, String)> = systems
         .into_iter()
         .filter_map(|sys| {
-            if sys.rom_folder.is_none() || !sys.folder_has_files {
+            if sys.rom_folder.is_none() {
                 populated
                     .get(&sys.name.to_lowercase())
                     .map(|better_path| (sys.id, better_path.display().to_string()))
@@ -201,14 +197,15 @@ pub fn reconcile_alias_folders_unlocked(db_arc: &Arc<Mutex<Database>>) -> bool {
         return false;
     }
 
-    let Ok(db) = lock_mutex(db_arc) else {
-        return false;
-    };
-    let mut changed = false;
-    for (id, folder_path) in updates {
-        if db.set_system_folder(id, &folder_path).is_ok() {
-            changed = true;
-        }
-    }
-    changed
+    db_pool
+        .write(|db| {
+            let mut changed = false;
+            for (id, folder_path) in updates {
+                if db.set_system_folder(id, &folder_path).is_ok() {
+                    changed = true;
+                }
+            }
+            Ok(changed)
+        })
+        .unwrap_or(false)
 }

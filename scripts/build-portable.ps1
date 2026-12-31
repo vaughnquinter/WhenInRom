@@ -1,5 +1,6 @@
 param(
-    [string]$OutDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "release\WhenInRom")
+    [string]$OutDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "release\WhenInRom"),
+    [switch]$SkipZip = $false
 )
 
 $ErrorActionPreference = "Stop"
@@ -123,6 +124,13 @@ if (Test-Path $datsSrcDir) {
     }
 }
 
+$tauriConfPath = Join-Path $repoRoot "src-tauri\tauri.conf.json"
+$tauriConf = Get-Content -Path $tauriConfPath -Raw | ConvertFrom-Json
+$appVersion = if ($tauriConf.version) { $tauriConf.version } else { "1.0.0" }
+
+$portableMarker = Join-Path $OutDir "portable.mode"
+Set-Content -Path $portableMarker -Value "WhenInRom Portable Mode" -Encoding ASCII
+
 Write-Host ""
 Write-Host "Packaged portable files in ${OutDir}:"
 Get-ChildItem -Path $OutDir -File |
@@ -133,3 +141,20 @@ Get-ChildItem -Path $OutDir -File |
     Write-Host
 
 Write-Host "Portable build ready: $exeDst"
+
+if (-not $SkipZip) {
+    $releaseParent = Split-Path -Parent $OutDir
+    $zipPath = Join-Path $releaseParent "WhenInRom-$appVersion-win64-portable.zip"
+    if (Test-Path $zipPath) {
+        Remove-Item $zipPath -Force
+    }
+    $prevProgress = $ProgressPreference
+    $ProgressPreference = "SilentlyContinue"
+    try {
+        Compress-Archive -Path (Join-Path $OutDir "*") -DestinationPath $zipPath -Force
+    } finally {
+        $ProgressPreference = $prevProgress
+    }
+    $zipSizeMb = [math]::Round((Get-Item $zipPath).Length / 1MB, 2)
+    Write-Host "Portable archive ready: $zipPath ($zipSizeMb MB)"
+}

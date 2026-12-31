@@ -1,4 +1,5 @@
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
+use crate::services::platform;
 use std::path::Path;
 use std::process::Command;
 
@@ -16,28 +17,9 @@ pub fn no_window_command(program: &str) -> Command {
 }
 
 pub fn reveal_in_explorer(raw_path: &str) -> AppResult<()> {
-    let clean_path = raw_path.split(" :: ").next().unwrap_or(raw_path).trim();
-    if clean_path.is_empty() || clean_path.starts_with('-') || clean_path.starts_with('/') {
-        return Err(AppError::InvalidInput("Invalid path for Explorer.".to_string()));
-    }
-    if !Path::new(clean_path).exists() {
-        return Err(AppError::NotFound(format!(
-            "Target path does not exist: {}",
-            clean_path
-        )));
-    }
-    Command::new("explorer.exe")
-        .args(["/select,", clean_path])
-        .spawn()
-        .map_err(|e| AppError::ExternalTool(format!("Failed to open Explorer: {}", e)))?;
-    Ok(())
+    platform::reveal_in_file_manager(raw_path)
 }
 
 pub fn open_folder_in_explorer(dir: &Path) -> AppResult<()> {
-    std::fs::create_dir_all(dir)?;
-    Command::new("explorer.exe")
-        .arg(dir)
-        .spawn()
-        .map_err(|e| AppError::ExternalTool(format!("Failed to open folder: {}", e)))?;
-    Ok(())
+    platform::open_folder(dir)
 }

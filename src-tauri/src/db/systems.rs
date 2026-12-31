@@ -1,8 +1,9 @@
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::models::{ParsedDat, SystemSubcategory, SystemSummary};
-use crate::services::catalog::{is_unofficial_dat, resolve_canonical_system};
-use crate::services::one_g1r::{select_1g1r_ids, OneG1RCandidate};
+use crate::services::catalog::resolve_canonical_system;
+use crate::services::classify::classify_rom;
+use crate::services::one_g1r::{select_1g1r_game_ids, OneG1RGameCandidate};
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -28,10 +29,20 @@ struct MergedSystemUpdate {
 impl Database {
     pub fn insert_system(&mut self, dat_path: &str, parsed: &ParsedDat) -> AppResult<i64> {
         let canon = resolve_canonical_system(&parsed.name);
+        let cat = canon
+            .catalog_id
+            .and_then(crate::services::catalog::find_catalog_by_id);
+        let media_slug = cat.map(|c| c.media_slug);
+        let ra_console_id = cat.and_then(|c| c.ra_console_id);
+        let region_order = self
+            .get_settings()
+            .map(|s| s.one_g1r_region_order)
+            .unwrap_or_else(|_| "USA,World,Europe,Japan,Other".to_string());
+
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO systems (name, description, version, dat_path, catalog_id, canonical_key)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO systems (name, description, version, dat_path, catalog_id, canonical_key, media_slug, ra_console_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 canon.display_name,
                 parsed.description,
@@ -39,31 +50,17 @@ impl Database {
                 dat_path,
                 canon.catalog_id,
                 canon.canonical_key,
+                media_slug,
+                ra_console_id,
             ],
         )?;
         let system_id = tx.last_insert_rowid();
 
-        {
-            let mut stmt = tx.prepare(
-                "INSERT INTO dat_roms (system_id, game_name, rom_name, region, size, crc, md5, sha1, serial, status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'missing')",
-            )?;
-            for entry in &parsed.entries {
-                stmt.execute(params![
-                    system_id,
-                    entry.game_name,
-                    entry.rom_name,
-                    entry.region,
-                    entry.size,
-                    entry.crc,
-                    entry.md5,
-                    entry.sha1,
-                    entry.serial,
-                ])?;
-            }
-        }
-
+        let _ = insert_games_and_roms_tx(&tx, system_id, parsed)?;
         tx.commit()?;
+
+        self.recompute_1g1r_with_order(Some(system_id), &region_order)?;
+        self.rebuild_games_fts_for_system(system_id)?;
         Ok(system_id)
     }
 
@@ -74,11 +71,23 @@ impl Database {
         parsed: &ParsedDat,
     ) -> AppResult<()> {
         let canon = resolve_canonical_system(&parsed.name);
+        let cat = canon
+            .catalog_id
+            .and_then(crate::services::catalog::find_catalog_by_id);
+        let media_slug = cat.map(|c| c.media_slug);
+        let ra_console_id = cat.and_then(|c| c.ra_console_id);
+        let region_order = self
+            .get_settings()
+            .map(|s| s.one_g1r_region_order)
+            .unwrap_or_else(|_| "USA,World,Europe,Japan,Other".to_string());
+
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE systems
-             SET name = ?1, description = ?2, version = ?3, dat_path = ?4, catalog_id = ?5, canonical_key = ?6, last_scanned = NULL
-             WHERE id = ?7",
+             SET name = ?1, description = ?2, version = ?3, dat_path = ?4, catalog_id = ?5,
+                 canonical_key = ?6, media_slug = COALESCE(?7, media_slug),
+                 ra_console_id = COALESCE(?8, ra_console_id), last_scanned = NULL
+             WHERE id = ?9",
             params![
                 canon.display_name,
                 parsed.description,
@@ -86,87 +95,411 @@ impl Database {
                 dat_path,
                 canon.catalog_id,
                 canon.canonical_key,
+                media_slug,
+                ra_console_id,
                 system_id
             ],
         )?;
+
+        // Snapshot Phase 2 & media state keyed by lowercase game name before cascading delete.
+        struct SavedGameState {
+            name_lower: String,
+            boxart_status: String,
+            is_favorite: i64,
+            play_status: Option<String>,
+            play_time_secs: i64,
+            play_count: i64,
+            last_played_at: Option<String>,
+        }
+        let mut saved_game_states: Vec<SavedGameState> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT LOWER(name), boxart_status, is_favorite, play_status,
+                        play_time_secs, play_count, last_played_at
+                 FROM games
+                 WHERE system_id = ?1
+                   AND (boxart_status != 'pending'
+                        OR is_favorite != 0
+                        OR play_status IS NOT NULL
+                        OR play_time_secs > 0
+                        OR play_count > 0
+                        OR last_played_at IS NOT NULL)",
+            )?;
+            let rows = stmt.query_map(params![system_id], |r| {
+                Ok(SavedGameState {
+                    name_lower: r.get(0)?,
+                    boxart_status: r.get(1)?,
+                    is_favorite: r.get(2)?,
+                    play_status: r.get(3)?,
+                    play_time_secs: r.get(4)?,
+                    play_count: r.get(5)?,
+                    last_played_at: r.get(6)?,
+                })
+            })?;
+            for r in rows {
+                saved_game_states.push(r?);
+            }
+        }
+
+        struct SavedMetadata {
+            name_lower: String,
+            release_year: Option<i64>,
+            genre: Option<String>,
+            developer: Option<String>,
+            publisher: Option<String>,
+            overview: Option<String>,
+            players: Option<String>,
+            rating: Option<f64>,
+            provider: Option<String>,
+            provider_game_id: Option<String>,
+            screenshots_json: String,
+            fetched_at: Option<String>,
+        }
+        let mut saved_metadata: Vec<SavedMetadata> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT LOWER(g.name), m.release_year, m.genre, m.developer, m.publisher,
+                        m.overview, m.players, m.rating, m.provider, m.provider_game_id,
+                        m.screenshots_json, m.fetched_at
+                 FROM game_metadata m
+                 JOIN games g ON g.id = m.game_id
+                 WHERE g.system_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![system_id], |r| {
+                Ok(SavedMetadata {
+                    name_lower: r.get(0)?,
+                    release_year: r.get(1)?,
+                    genre: r.get(2)?,
+                    developer: r.get(3)?,
+                    publisher: r.get(4)?,
+                    overview: r.get(5)?,
+                    players: r.get(6)?,
+                    rating: r.get(7)?,
+                    provider: r.get(8)?,
+                    provider_game_id: r.get(9)?,
+                    screenshots_json: r.get(10)?,
+                    fetched_at: r.get(11)?,
+                })
+            })?;
+            for r in rows {
+                saved_metadata.push(r?);
+            }
+        }
+
+        let mut saved_collections: Vec<(String, i64, String)> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT LOWER(g.name), cg.collection_id, cg.added_at
+                 FROM collection_games cg
+                 JOIN games g ON g.id = cg.game_id
+                 WHERE g.system_id = ?1",
+            )?;
+            let rows = stmt.query_map(params![system_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for r in rows {
+                saved_collections.push(r?);
+            }
+        }
+
+        struct SavedPlaySession {
+            name_lower: String,
+            launch_kind: String,
+            launcher_name: String,
+            started_at: String,
+            ended_at: Option<String>,
+            duration_secs: i64,
+        }
+        let mut saved_sessions: Vec<SavedPlaySession> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT LOWER(g.name), ps.launch_kind, ps.launcher_name,
+                        ps.started_at, ps.ended_at, ps.duration_secs
+                 FROM play_sessions ps
+                 JOIN games g ON g.id = ps.game_id
+                 WHERE g.system_id = ?1
+                 ORDER BY ps.id ASC",
+            )?;
+            let rows = stmt.query_map(params![system_id], |r| {
+                Ok(SavedPlaySession {
+                    name_lower: r.get(0)?,
+                    launch_kind: r.get(1)?,
+                    launcher_name: r.get(2)?,
+                    started_at: r.get(3)?,
+                    ended_at: r.get(4)?,
+                    duration_secs: r.get(5)?,
+                })
+            })?;
+            for r in rows {
+                saved_sessions.push(r?);
+            }
+        }
+
         tx.execute(
-            "DELETE FROM dat_roms WHERE system_id = ?1",
+            "DELETE FROM games_fts WHERE system_id = ?1",
             params![system_id],
         )?;
+        tx.execute("DELETE FROM games WHERE system_id = ?1", params![system_id])?;
         tx.execute(
             "DELETE FROM scanned_extras WHERE system_id = ?1",
             params![system_id],
         )?;
 
-        {
+        let new_game_ids = insert_games_and_roms_tx(&tx, system_id, parsed)?;
+
+        if !saved_game_states.is_empty() {
             let mut stmt = tx.prepare(
-                "INSERT INTO dat_roms (system_id, game_name, rom_name, region, size, crc, md5, sha1, serial, status)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'missing')",
+                "UPDATE games
+                 SET boxart_status = ?1,
+                     is_favorite = ?2,
+                     play_status = ?3,
+                     play_time_secs = ?4,
+                     play_count = ?5,
+                     last_played_at = ?6
+                 WHERE id = ?7",
             )?;
-            for entry in &parsed.entries {
-                stmt.execute(params![
-                    system_id,
-                    entry.game_name,
-                    entry.rom_name,
-                    entry.region,
-                    entry.size,
-                    entry.crc,
-                    entry.md5,
-                    entry.sha1,
-                    entry.serial,
-                ])?;
+            for s in saved_game_states {
+                if let Some(&new_id) = new_game_ids.get(&s.name_lower) {
+                    stmt.execute(params![
+                        s.boxart_status,
+                        s.is_favorite,
+                        s.play_status,
+                        s.play_time_secs,
+                        s.play_count,
+                        s.last_played_at,
+                        new_id,
+                    ])?;
+                }
+            }
+        }
+        if !saved_metadata.is_empty() {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO game_metadata (
+                    game_id, release_year, genre, developer, publisher, overview, players, rating,
+                    provider, provider_game_id, screenshots_json, fetched_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            )?;
+            for m in saved_metadata {
+                if let Some(&new_id) = new_game_ids.get(&m.name_lower) {
+                    stmt.execute(params![
+                        new_id,
+                        m.release_year,
+                        m.genre,
+                        m.developer,
+                        m.publisher,
+                        m.overview,
+                        m.players,
+                        m.rating,
+                        m.provider,
+                        m.provider_game_id,
+                        m.screenshots_json,
+                        m.fetched_at,
+                    ])?;
+                }
+            }
+        }
+        if !saved_collections.is_empty() {
+            let mut stmt = tx.prepare(
+                "INSERT OR IGNORE INTO collection_games (collection_id, game_id, added_at)
+                 VALUES (?1, ?2, ?3)",
+            )?;
+            for (name_lower, col_id, added_at) in saved_collections {
+                if let Some(&new_id) = new_game_ids.get(&name_lower) {
+                    stmt.execute(params![col_id, new_id, added_at])?;
+                }
+            }
+        }
+        if !saved_sessions.is_empty() {
+            let mut stmt = tx.prepare(
+                "INSERT INTO play_sessions (
+                    game_id, launch_kind, launcher_name, started_at, ended_at, duration_secs
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for ps in saved_sessions {
+                if let Some(&new_id) = new_game_ids.get(&ps.name_lower) {
+                    stmt.execute(params![
+                        new_id,
+                        ps.launch_kind,
+                        ps.launcher_name,
+                        ps.started_at,
+                        ps.ended_at,
+                        ps.duration_secs,
+                    ])?;
+                }
             }
         }
 
         tx.commit()?;
+
+        self.recompute_1g1r_with_order(Some(system_id), &region_order)?;
+        self.rebuild_games_fts_for_system(system_id)?;
+        self.rematch_native_ports_for_system_if_populated(system_id);
         Ok(())
     }
 
-    pub(crate) fn prune_empty_unofficial_systems(&mut self) -> AppResult<usize> {
-        let mut candidates: Vec<(i64, String, String, Option<String>, i64)> = Vec::new();
-        {
+    pub fn recompute_game_rollups(&mut self, system_id: i64) -> AppResult<()> {
+        self.conn.execute(
+            "UPDATE games
+             SET
+                rom_count = COALESCE((SELECT COUNT(*) FROM roms r WHERE r.game_id = games.id), 0),
+                matched_rom_count = COALESCE((SELECT SUM(CASE WHEN r.status = 'have' THEN 1 ELSE 0 END) FROM roms r WHERE r.game_id = games.id), 0),
+                total_size = COALESCE((SELECT SUM(COALESCE(r.size, 0)) FROM roms r WHERE r.game_id = games.id), 0),
+                matched_size = COALESCE((SELECT SUM(CASE WHEN r.status IN ('have', 'bad_hash') THEN COALESCE(r.matched_file_size, r.size, 0) ELSE 0 END) FROM roms r WHERE r.game_id = games.id), 0),
+                status = CASE
+                    WHEN (SELECT COUNT(*) FROM roms r WHERE r.game_id = games.id) = 0 THEN 'missing'
+                    WHEN (SELECT SUM(CASE WHEN r.status = 'have' THEN 1 ELSE 0 END) FROM roms r WHERE r.game_id = games.id)
+                         = (SELECT COUNT(*) FROM roms r WHERE r.game_id = games.id) THEN 'have'
+                    WHEN (SELECT SUM(CASE WHEN r.status = 'have' THEN 1 ELSE 0 END) FROM roms r WHERE r.game_id = games.id) > 0 THEN 'partial'
+                    WHEN (SELECT SUM(CASE WHEN r.status = 'bad_hash' THEN 1 ELSE 0 END) FROM roms r WHERE r.game_id = games.id) > 0 THEN 'bad_hash'
+                    ELSE 'missing'
+                END
+             WHERE system_id = ?1",
+            params![system_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn recompute_1g1r(&mut self, system_id: Option<i64>) -> AppResult<()> {
+        let region_order = self
+            .get_settings()
+            .map(|s| s.one_g1r_region_order)
+            .unwrap_or_else(|_| "USA,World,Europe,Japan,Other".to_string());
+        self.recompute_1g1r_with_order(system_id, &region_order)
+    }
+
+    pub fn recompute_1g1r_with_order(
+        &mut self,
+        system_id: Option<i64>,
+        region_order: &str,
+    ) -> AppResult<()> {
+        struct GameRow {
+            id: i64,
+            system_id: i64,
+            name: String,
+            clone_of: Option<String>,
+            parent_game_id: Option<i64>,
+            region: String,
+            languages: String,
+            classification: String,
+            revision_score: i32,
+            disc_number: Option<i32>,
+            status: String,
+        }
+
+        let mut rows_vec: Vec<GameRow> = Vec::new();
+        if let Some(sid) = system_id {
             let mut stmt = self.conn.prepare(
-                "SELECT
-                    s.id,
-                    s.name,
-                    s.dat_path,
-                    s.rom_folder,
-                    COALESCE((SELECT SUM(CASE WHEN r.status = 'have' THEN 1 ELSE 0 END) FROM dat_roms r WHERE r.system_id = s.id), 0)
-                 FROM systems s",
+                "SELECT id, system_id, name, clone_of, parent_game_id, region, languages,
+                        classification, revision_score, disc_number, status
+                 FROM games WHERE system_id = ?1",
             )?;
-            let rows = stmt.query_map([], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
+            let iter = stmt.query_map(params![sid], |row| {
+                Ok(GameRow {
+                    id: row.get(0)?,
+                    system_id: row.get(1)?,
+                    name: row.get(2)?,
+                    clone_of: row.get(3)?,
+                    parent_game_id: row.get(4)?,
+                    region: row.get(5)?,
+                    languages: row.get(6)?,
+                    classification: row.get(7)?,
+                    revision_score: row.get(8)?,
+                    disc_number: row.get(9)?,
+                    status: row.get(10)?,
+                })
             })?;
-            for r in rows {
-                candidates.push(r?);
+            for r in iter {
+                rows_vec.push(r?);
+            }
+        } else {
+            let mut stmt = self.conn.prepare(
+                "SELECT id, system_id, name, clone_of, parent_game_id, region, languages,
+                        classification, revision_score, disc_number, status
+                 FROM games",
+            )?;
+            let iter = stmt.query_map([], |row| {
+                Ok(GameRow {
+                    id: row.get(0)?,
+                    system_id: row.get(1)?,
+                    name: row.get(2)?,
+                    clone_of: row.get(3)?,
+                    parent_game_id: row.get(4)?,
+                    region: row.get(5)?,
+                    languages: row.get(6)?,
+                    classification: row.get(7)?,
+                    revision_score: row.get(8)?,
+                    disc_number: row.get(9)?,
+                    status: row.get(10)?,
+                })
+            })?;
+            for r in iter {
+                rows_vec.push(r?);
             }
         }
 
-        let to_delete: Vec<i64> = candidates
-            .into_iter()
-            .filter(|(_id, name, dat_path, rom_folder, have_count)| {
-                is_unofficial_dat(name, dat_path)
-                    && rom_folder.as_deref().map(str::trim).unwrap_or("").is_empty()
-                    && *have_count == 0
-            })
-            .map(|(id, _, _, _, _)| id)
-            .collect();
+        let winners = select_1g1r_game_ids(
+            rows_vec.iter().map(|g| OneG1RGameCandidate {
+                id: g.id,
+                system_id: g.system_id,
+                name: &g.name,
+                clone_of: g.clone_of.as_deref(),
+                parent_game_id: g.parent_game_id,
+                region: &g.region,
+                languages: &g.languages,
+                classification: &g.classification,
+                revision_score: g.revision_score,
+                disc_number: g.disc_number,
+                status: &g.status,
+            }),
+            region_order,
+        );
 
-        let deleted = to_delete.len();
-        if deleted > 0 {
-            let tx = self.conn.transaction()?;
-            for id in to_delete {
-                tx.execute("DELETE FROM systems WHERE id = ?1", params![id])?;
-            }
-            tx.commit()?;
+        let tx = self.conn.transaction()?;
+        if let Some(sid) = system_id {
+            tx.execute(
+                "UPDATE games SET is_1g1r = 0 WHERE system_id = ?1",
+                params![sid],
+            )?;
+        } else {
+            tx.execute("UPDATE games SET is_1g1r = 0", [])?;
         }
-        Ok(deleted)
+        {
+            let mut stmt = tx.prepare("UPDATE games SET is_1g1r = 1 WHERE id = ?1")?;
+            for id in winners {
+                stmt.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn rebuild_games_fts_for_system(&mut self, system_id: i64) -> AppResult<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM games_fts WHERE system_id = ?1",
+            params![system_id],
+        )?;
+        tx.execute(
+            "INSERT INTO games_fts (game_id, system_id, game_name, rom_names, crcs, serials)
+             SELECT
+                g.id,
+                g.system_id,
+                g.name,
+                COALESCE(GROUP_CONCAT(r.rom_name, ' '), ''),
+                COALESCE(GROUP_CONCAT(COALESCE(r.crc, ''), ' '), ''),
+                COALESCE(GROUP_CONCAT(COALESCE(r.serial, ''), ' '), '')
+             FROM games g
+             LEFT JOIN roms r ON r.game_id = g.id
+             WHERE g.system_id = ?1
+             GROUP BY g.id",
+            params![system_id],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub(crate) fn normalize_and_merge_systems(&mut self) -> AppResult<usize> {
@@ -184,7 +517,7 @@ impl Database {
                     s.dat_path,
                     s.rom_folder,
                     s.last_scanned,
-                    COALESCE((SELECT SUM(CASE WHEN r.status = 'have' THEN 1 ELSE 0 END) FROM dat_roms r WHERE r.system_id = s.id), 0)
+                    COALESCE((SELECT SUM(CASE WHEN g.status = 'have' THEN 1 ELSE 0 END) FROM games g WHERE g.system_id = s.id), 0)
                  FROM systems s
                  ORDER BY s.id ASC",
             )?;
@@ -263,6 +596,7 @@ impl Database {
         let deleted = to_delete.len();
         let tx = self.conn.transaction()?;
         for id in to_delete {
+            tx.execute("DELETE FROM games_fts WHERE system_id = ?1", params![id])?;
             tx.execute("DELETE FROM systems WHERE id = ?1", params![id])?;
         }
         for upd in to_update {
@@ -285,7 +619,18 @@ impl Database {
     }
 
     pub fn get_systems(&self) -> AppResult<Vec<SystemSummary>> {
-        let mut stmt = self.conn.prepare(
+        let one_g1r = self
+            .get_settings()
+            .map(|s| s.one_g1r_enabled)
+            .unwrap_or(false);
+        let join_cond = if one_g1r {
+            "g.system_id = s.id AND g.is_1g1r = 1"
+        } else {
+            "g.system_id = s.id"
+        };
+        let sub_where = if one_g1r { "WHERE is_1g1r = 1" } else { "" };
+
+        let sql = format!(
             "SELECT
                 s.id,
                 s.name,
@@ -294,40 +639,50 @@ impl Database {
                 s.dat_path,
                 s.rom_folder,
                 s.last_scanned,
-                COUNT(r.id) as total_roms,
-                COALESCE(SUM(CASE WHEN r.status = 'have' THEN 1 ELSE 0 END), 0) as have_count,
-                COALESCE(SUM(CASE WHEN r.status = 'missing' THEN 1 ELSE 0 END), 0) as missing_count,
-                COALESCE(SUM(CASE WHEN r.status = 'bad_hash' THEN 1 ELSE 0 END), 0) as bad_hash_count,
-                (SELECT COUNT(*) FROM scanned_extras e WHERE e.system_id = s.id) as extra_count
+                s.catalog_id,
+                s.dat_last_checked,
+                s.media_slug,
+                s.ra_console_id,
+                COUNT(g.id) as total_games,
+                COALESCE(SUM(CASE WHEN g.status = 'have' THEN 1 ELSE 0 END), 0) as have_count,
+                COALESCE(SUM(CASE WHEN g.status = 'partial' THEN 1 ELSE 0 END), 0) as partial_count,
+                COALESCE(SUM(CASE WHEN g.status = 'missing' THEN 1 ELSE 0 END), 0) as missing_count,
+                COALESCE(SUM(CASE WHEN g.status = 'bad_hash' THEN 1 ELSE 0 END), 0) as bad_hash_count,
+                (SELECT COUNT(*) FROM scanned_extras e WHERE e.system_id = s.id) as extra_count,
+                COALESCE(SUM(g.total_size), 0) as total_size,
+                COALESCE(SUM(g.matched_size), 0) as matched_size
              FROM systems s
-             LEFT JOIN dat_roms r ON r.system_id = s.id
+             LEFT JOIN games g ON {join_cond}
              GROUP BY s.id
-             ORDER BY s.name ASC",
-        )?;
+             ORDER BY s.name ASC"
+        );
 
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], map_system_summary_row)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
         }
 
-        let mut sub_stmt = self.conn.prepare(
+        let sub_sql = format!(
             "SELECT
                 system_id,
-                SUM(CASE WHEN region LIKE '%USA%' THEN 1 ELSE 0 END) as usa_total,
-                SUM(CASE WHEN region LIKE '%USA%' AND status = 'have' THEN 1 ELSE 0 END) as usa_have,
-                SUM(CASE WHEN region LIKE '%Europe%' THEN 1 ELSE 0 END) as eur_total,
-                SUM(CASE WHEN region LIKE '%Europe%' AND status = 'have' THEN 1 ELSE 0 END) as eur_have,
-                SUM(CASE WHEN region LIKE '%Japan%' THEN 1 ELSE 0 END) as jpn_total,
-                SUM(CASE WHEN region LIKE '%Japan%' AND status = 'have' THEN 1 ELSE 0 END) as jpn_have,
-                SUM(CASE WHEN region LIKE '%World%' THEN 1 ELSE 0 END) as wrd_total,
-                SUM(CASE WHEN region LIKE '%World%' AND status = 'have' THEN 1 ELSE 0 END) as wrd_have,
-                SUM(CASE WHEN region NOT LIKE '%USA%' AND region NOT LIKE '%Europe%' AND region NOT LIKE '%Japan%' AND region NOT LIKE '%World%' THEN 1 ELSE 0 END) as oth_total,
-                SUM(CASE WHEN region NOT LIKE '%USA%' AND region NOT LIKE '%Europe%' AND region NOT LIKE '%Japan%' AND region NOT LIKE '%World%' AND status = 'have' THEN 1 ELSE 0 END) as oth_have
-             FROM dat_roms
-             GROUP BY system_id",
-        )?;
+                SUM(CASE WHEN region LIKE '%USA%' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN region LIKE '%USA%' AND status = 'have' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN region LIKE '%Europe%' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN region LIKE '%Europe%' AND status = 'have' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN region LIKE '%Japan%' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN region LIKE '%Japan%' AND status = 'have' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN region LIKE '%World%' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN region LIKE '%World%' AND status = 'have' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN region NOT LIKE '%USA%' AND region NOT LIKE '%Europe%' AND region NOT LIKE '%Japan%' AND region NOT LIKE '%World%' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN region NOT LIKE '%USA%' AND region NOT LIKE '%Europe%' AND region NOT LIKE '%Japan%' AND region NOT LIKE '%World%' AND status = 'have' THEN 1 ELSE 0 END)
+             FROM games
+             {sub_where}
+             GROUP BY system_id"
+        );
 
+        let mut sub_stmt = self.conn.prepare(&sub_sql)?;
         let mut sub_map: HashMap<i64, Vec<SystemSubcategory>> = HashMap::new();
         let sub_rows = sub_stmt.query_map([], |row| {
             let sys_id: i64 = row.get(0)?;
@@ -356,17 +711,22 @@ impl Database {
                 sys.subcategories = subs;
             }
         }
-
-        if let Ok(settings) = self.get_settings() {
-            if settings.one_g1r_enabled {
-                self.apply_1g1r_to_summaries(&mut out, None, &settings.one_g1r_region_order)?;
-            }
-        }
         Ok(out)
     }
 
     pub fn get_system(&self, system_id: i64) -> AppResult<SystemSummary> {
-        let mut stmt = self.conn.prepare(
+        let one_g1r = self
+            .get_settings()
+            .map(|s| s.one_g1r_enabled)
+            .unwrap_or(false);
+        let join_cond = if one_g1r {
+            "g.system_id = s.id AND g.is_1g1r = 1"
+        } else {
+            "g.system_id = s.id"
+        };
+        let sub_filter = if one_g1r { "AND is_1g1r = 1" } else { "" };
+
+        let sql = format!(
             "SELECT
                 s.id,
                 s.name,
@@ -375,24 +735,32 @@ impl Database {
                 s.dat_path,
                 s.rom_folder,
                 s.last_scanned,
-                COUNT(r.id) as total_roms,
-                COALESCE(SUM(CASE WHEN r.status = 'have' THEN 1 ELSE 0 END), 0) as have_count,
-                COALESCE(SUM(CASE WHEN r.status = 'missing' THEN 1 ELSE 0 END), 0) as missing_count,
-                COALESCE(SUM(CASE WHEN r.status = 'bad_hash' THEN 1 ELSE 0 END), 0) as bad_hash_count,
-                (SELECT COUNT(*) FROM scanned_extras e WHERE e.system_id = s.id) as extra_count
+                s.catalog_id,
+                s.dat_last_checked,
+                s.media_slug,
+                s.ra_console_id,
+                COUNT(g.id) as total_games,
+                COALESCE(SUM(CASE WHEN g.status = 'have' THEN 1 ELSE 0 END), 0) as have_count,
+                COALESCE(SUM(CASE WHEN g.status = 'partial' THEN 1 ELSE 0 END), 0) as partial_count,
+                COALESCE(SUM(CASE WHEN g.status = 'missing' THEN 1 ELSE 0 END), 0) as missing_count,
+                COALESCE(SUM(CASE WHEN g.status = 'bad_hash' THEN 1 ELSE 0 END), 0) as bad_hash_count,
+                (SELECT COUNT(*) FROM scanned_extras e WHERE e.system_id = s.id) as extra_count,
+                COALESCE(SUM(g.total_size), 0) as total_size,
+                COALESCE(SUM(g.matched_size), 0) as matched_size
              FROM systems s
-             LEFT JOIN dat_roms r ON r.system_id = s.id
+             LEFT JOIN games g ON {join_cond}
              WHERE s.id = ?1
-             GROUP BY s.id",
-        )?;
+             GROUP BY s.id"
+        );
 
+        let mut stmt = self.conn.prepare(&sql)?;
         let mut rows = stmt.query_map(params![system_id], map_system_summary_row)?;
         let mut summary = match rows.next() {
             Some(r) => r?,
             None => return Err(AppError::NotFound(format!("System {} not found", system_id))),
         };
 
-        let mut sub_stmt = self.conn.prepare(
+        let sub_sql = format!(
             "SELECT
                 COALESCE(SUM(CASE WHEN region LIKE '%USA%' THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN region LIKE '%USA%' AND status = 'have' THEN 1 ELSE 0 END), 0),
@@ -404,9 +772,10 @@ impl Database {
                 COALESCE(SUM(CASE WHEN region LIKE '%World%' AND status = 'have' THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN region NOT LIKE '%USA%' AND region NOT LIKE '%Europe%' AND region NOT LIKE '%Japan%' AND region NOT LIKE '%World%' THEN 1 ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN region NOT LIKE '%USA%' AND region NOT LIKE '%Europe%' AND region NOT LIKE '%Japan%' AND region NOT LIKE '%World%' AND status = 'have' THEN 1 ELSE 0 END), 0)
-             FROM dat_roms
-             WHERE system_id = ?1",
-        )?;
+             FROM games
+             WHERE system_id = ?1 {sub_filter}"
+        );
+        let mut sub_stmt = self.conn.prepare(&sub_sql)?;
         summary.subcategories = sub_stmt.query_row(params![system_id], |row| {
             let counts = [
                 row.get(0)?,
@@ -423,175 +792,68 @@ impl Database {
             Ok(build_subcategories(counts))
         })?;
 
-        if let Ok(settings) = self.get_settings() {
-            if settings.one_g1r_enabled {
-                let mut single = [summary];
-                self.apply_1g1r_to_summaries(
-                    &mut single,
-                    Some(system_id),
-                    &settings.one_g1r_region_order,
-                )?;
-                return Ok(single.into_iter().next().unwrap());
-            }
-        }
-
         Ok(summary)
     }
 
-    pub(crate) fn apply_1g1r_to_summaries(
+    pub fn update_system_dat_etag(
         &self,
-        systems: &mut [SystemSummary],
-        system_id_filter: Option<i64>,
-        region_order: &str,
+        system_id: i64,
+        etag: Option<&str>,
+        last_checked: &str,
     ) -> AppResult<()> {
-        let all_rows = self.load_1g1r_candidate_rows(system_id_filter)?;
-        let winners = select_1g1r_ids(
-            all_rows
-                .iter()
-                .map(|(id, sid, g, r, reg, st)| OneG1RCandidate {
-                    id: *id,
-                    system_id: *sid,
-                    game_name: g,
-                    rom_name: r,
-                    region: reg,
-                    status: st,
-                }),
-            region_order,
-        );
-
-        // (total, have, missing, bad_hash, [usa_t, usa_h, eur_t, eur_h, jpn_t, jpn_h, wrd_t, wrd_h, oth_t, oth_h])
-        let mut stats: HashMap<i64, (i64, i64, i64, i64, [i64; 10])> = HashMap::new();
-        for (id, sid, _g, _r, reg, st) in &all_rows {
-            if !winners.contains(id) {
-                continue;
-            }
-            let entry = stats.entry(*sid).or_insert((0, 0, 0, 0, [0; 10]));
-            entry.0 += 1;
-            let is_have = st == "have";
-            match st.as_str() {
-                "have" => entry.1 += 1,
-                "missing" => entry.2 += 1,
-                "bad_hash" => entry.3 += 1,
-                _ => {}
-            }
-            let mut matched_known = false;
-            if reg.contains("USA") {
-                entry.4[0] += 1;
-                if is_have {
-                    entry.4[1] += 1;
-                }
-                matched_known = true;
-            }
-            if reg.contains("Europe") {
-                entry.4[2] += 1;
-                if is_have {
-                    entry.4[3] += 1;
-                }
-                matched_known = true;
-            }
-            if reg.contains("Japan") {
-                entry.4[4] += 1;
-                if is_have {
-                    entry.4[5] += 1;
-                }
-                matched_known = true;
-            }
-            if reg.contains("World") {
-                entry.4[6] += 1;
-                if is_have {
-                    entry.4[7] += 1;
-                }
-                matched_known = true;
-            }
-            if !matched_known {
-                entry.4[8] += 1;
-                if is_have {
-                    entry.4[9] += 1;
-                }
-            }
-        }
-
-        for sys in systems {
-            if let Some((total, have, missing, bad, reg_counts)) = stats.remove(&sys.id) {
-                sys.total_roms = total;
-                sys.have_count = have;
-                sys.missing_count = missing;
-                sys.bad_hash_count = bad;
-                sys.subcategories = build_subcategories(reg_counts);
-            } else {
-                sys.total_roms = 0;
-                sys.have_count = 0;
-                sys.missing_count = 0;
-                sys.bad_hash_count = 0;
-                sys.subcategories.clear();
-            }
-        }
+        self.conn.execute(
+            "UPDATE systems SET dat_etag = ?1, dat_last_checked = ?2 WHERE id = ?3",
+            params![etag, last_checked, system_id],
+        )?;
         Ok(())
     }
 
-    pub(crate) fn get_1g1r_winning_ids(
-        &self,
-        system_id: Option<i64>,
-        region_order: &str,
-    ) -> AppResult<HashSet<i64>> {
-        let all_rows = self.load_1g1r_candidate_rows(system_id)?;
-        Ok(select_1g1r_ids(
-            all_rows
-                .iter()
-                .map(|(id, sid, g, r, reg, st)| OneG1RCandidate {
-                    id: *id,
-                    system_id: *sid,
-                    game_name: g,
-                    rom_name: r,
-                    region: reg,
-                    status: st,
-                }),
-            region_order,
-        ))
+    pub fn get_system_dat_etag(&self, system_id: i64) -> Option<String> {
+        self.conn
+            .query_row(
+                "SELECT dat_etag FROM systems WHERE id = ?1",
+                params![system_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
     }
 
-    fn load_1g1r_candidate_rows(
+    #[allow(clippy::type_complexity)]
+    pub fn list_catalog_systems_for_dat_check(
         &self,
-        system_id: Option<i64>,
-    ) -> AppResult<Vec<OneG1RCandidateRow>> {
-        let mut all_rows = Vec::new();
-        if let Some(sid) = system_id {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, system_id, game_name, rom_name, region, status
-                 FROM dat_roms WHERE system_id = ?1",
-            )?;
-            let rows = stmt.query_map(params![sid], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            })?;
-            for r in rows {
-                all_rows.push(r?);
-            }
-        } else {
-            let mut stmt = self.conn.prepare(
-                "SELECT id, system_id, game_name, rom_name, region, status FROM dat_roms",
-            )?;
-            let rows = stmt.query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                ))
-            })?;
-            for r in rows {
-                all_rows.push(r?);
-            }
+    ) -> AppResult<Vec<(i64, String, Option<String>, Option<String>, Option<String>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, catalog_id, dat_etag, dat_last_checked
+             FROM systems
+             ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
         }
-        Ok(all_rows)
+        Ok(out)
+    }
+
+    pub fn list_linked_system_folders(&self) -> AppResult<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT rom_folder FROM systems WHERE rom_folder IS NOT NULL AND TRIM(rom_folder) != ''",
+        )?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
     }
 
     pub fn find_system_id_by_name(&self, name: &str) -> Option<i64> {
@@ -651,6 +913,10 @@ impl Database {
     }
 
     pub fn delete_system(&self, system_id: i64) -> AppResult<()> {
+        self.conn.execute(
+            "DELETE FROM games_fts WHERE system_id = ?1",
+            params![system_id],
+        )?;
         self.conn
             .execute("DELETE FROM systems WHERE id = ?1", params![system_id])?;
         Ok(())
@@ -674,7 +940,7 @@ impl Database {
         let mut rom_updates: Vec<(i64, String)> = Vec::new();
         {
             let mut stmt = tx.prepare(
-                "SELECT id, matched_file_path FROM dat_roms
+                "SELECT id, matched_file_path FROM roms
                  WHERE system_id = ?1 AND matched_file_path IS NOT NULL",
             )?;
             let rows = stmt.query_map(params![system_id], |row| {
@@ -688,7 +954,7 @@ impl Database {
             }
         }
         {
-            let mut stmt = tx.prepare("UPDATE dat_roms SET matched_file_path = ?1 WHERE id = ?2")?;
+            let mut stmt = tx.prepare("UPDATE roms SET matched_file_path = ?1 WHERE id = ?2")?;
             for (id, updated) in rom_updates {
                 stmt.execute(params![updated, id])?;
             }
@@ -696,9 +962,8 @@ impl Database {
 
         let mut extra_updates: Vec<(i64, String)> = Vec::new();
         {
-            let mut stmt = tx.prepare(
-                "SELECT id, file_path FROM scanned_extras WHERE system_id = ?1",
-            )?;
+            let mut stmt =
+                tx.prepare("SELECT id, file_path FROM scanned_extras WHERE system_id = ?1")?;
             let rows = stmt.query_map(params![system_id], |row| {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
             })?;
@@ -719,9 +984,401 @@ impl Database {
         tx.commit()?;
         Ok(())
     }
+
+    pub fn relocate_portable_root(&mut self, old_root: &str, new_root: &str) -> AppResult<usize> {
+        let old_norm = old_root.trim().trim_end_matches(['\\', '/']);
+        let new_norm = new_root.trim().trim_end_matches(['\\', '/']);
+        if old_norm.is_empty()
+            || new_norm.is_empty()
+            || old_norm.eq_ignore_ascii_case(new_norm)
+        {
+            return Ok(0);
+        }
+
+        let tx = self.conn.transaction()?;
+        let mut updated = 0usize;
+
+        for key in [
+            "main_rom_folder",
+            "inbox_folder",
+            "seven_zip_path",
+            "chdman_path",
+            "dolphin_tool_path",
+        ] {
+            let existing: Option<String> = tx
+                .query_row(
+                    "SELECT value FROM settings WHERE key = ?1",
+                    params![key],
+                    |r| r.get(0),
+                )
+                .ok();
+            if let Some(val) = existing {
+                if let Some(rewritten) = replace_path_prefix(&val, old_norm, new_norm) {
+                    tx.execute(
+                        "UPDATE settings SET value = ?1 WHERE key = ?2",
+                        params![rewritten, key],
+                    )?;
+                    updated += 1;
+                }
+            }
+        }
+
+        let mut sys_updates: Vec<(i64, String)> = Vec::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, rom_folder FROM systems WHERE rom_folder IS NOT NULL")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for r in rows {
+                let (id, path) = r?;
+                if let Some(rewritten) = replace_path_prefix(&path, old_norm, new_norm) {
+                    sys_updates.push((id, rewritten));
+                }
+            }
+        }
+        if !sys_updates.is_empty() {
+            let mut stmt = tx.prepare("UPDATE systems SET rom_folder = ?1 WHERE id = ?2")?;
+            for (id, rewritten) in sys_updates {
+                stmt.execute(params![rewritten, id])?;
+                updated += 1;
+            }
+        }
+
+        let mut rom_updates: Vec<(i64, String)> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id, matched_file_path FROM roms WHERE matched_file_path IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for r in rows {
+                let (id, path) = r?;
+                if let Some(rewritten) = replace_path_prefix(&path, old_norm, new_norm) {
+                    rom_updates.push((id, rewritten));
+                }
+            }
+        }
+        if !rom_updates.is_empty() {
+            let mut stmt = tx.prepare("UPDATE roms SET matched_file_path = ?1 WHERE id = ?2")?;
+            for (id, rewritten) in rom_updates {
+                stmt.execute(params![rewritten, id])?;
+                updated += 1;
+            }
+        }
+
+        let mut extra_updates: Vec<(i64, String)> = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT id, file_path FROM scanned_extras")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+            for r in rows {
+                let (id, path) = r?;
+                if let Some(rewritten) = replace_path_prefix(&path, old_norm, new_norm) {
+                    extra_updates.push((id, rewritten));
+                }
+            }
+        }
+        if !extra_updates.is_empty() {
+            let mut stmt = tx.prepare("UPDATE scanned_extras SET file_path = ?1 WHERE id = ?2")?;
+            for (id, rewritten) in extra_updates {
+                stmt.execute(params![rewritten, id])?;
+                updated += 1;
+            }
+        }
+
+        let mut cache_updates: Vec<(String, String)> = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT file_path FROM scan_cache")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            for r in rows {
+                let path = r?;
+                if let Some(rewritten) = replace_path_prefix(&path, old_norm, new_norm) {
+                    cache_updates.push((path, rewritten));
+                }
+            }
+        }
+        if !cache_updates.is_empty() {
+            let mut stmt =
+                tx.prepare("UPDATE OR REPLACE scan_cache SET file_path = ?1 WHERE file_path = ?2")?;
+            for (old_path, rewritten) in cache_updates {
+                stmt.execute(params![rewritten, old_path])?;
+                updated += 1;
+            }
+        }
+
+        let mut entry_updates: Vec<(i64, String, String)> = Vec::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, source_path, target_path FROM file_op_entries")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for r in rows {
+                let (id, src, dst) = r?;
+                let new_src = replace_path_prefix(&src, old_norm, new_norm);
+                let new_dst = replace_path_prefix(&dst, old_norm, new_norm);
+                if new_src.is_some() || new_dst.is_some() {
+                    entry_updates.push((id, new_src.unwrap_or(src), new_dst.unwrap_or(dst)));
+                }
+            }
+        }
+        if !entry_updates.is_empty() {
+            let mut stmt = tx.prepare(
+                "UPDATE file_op_entries SET source_path = ?1, target_path = ?2 WHERE id = ?3",
+            )?;
+            for (id, src, dst) in entry_updates {
+                stmt.execute(params![src, dst, id])?;
+                updated += 1;
+            }
+        }
+
+        let mut emu_updates: Vec<(i64, String, Option<String>)> = Vec::new();
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, exe_path, core_path FROM emulator_profiles")?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            for r in rows {
+                let (id, exe, core) = r?;
+                let new_exe = replace_path_prefix(&exe, old_norm, new_norm);
+                let new_core = core
+                    .as_deref()
+                    .and_then(|c| replace_path_prefix(c, old_norm, new_norm));
+                if new_exe.is_some() || new_core.is_some() {
+                    emu_updates.push((
+                        id,
+                        new_exe.unwrap_or(exe),
+                        new_core.or(core),
+                    ));
+                }
+            }
+        }
+        if !emu_updates.is_empty() {
+            let mut stmt = tx.prepare(
+                "UPDATE emulator_profiles SET exe_path = ?1, core_path = ?2 WHERE id = ?3",
+            )?;
+            for (id, exe, core) in emu_updates {
+                stmt.execute(params![exe, core, id])?;
+                updated += 1;
+            }
+        }
+
+        let mut port_source_updates: Vec<(i64, String)> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id, local_path FROM native_port_sources WHERE local_path IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (id, path) = r?;
+                if let Some(rewritten) = replace_path_prefix(&path, old_norm, new_norm) {
+                    port_source_updates.push((id, rewritten));
+                }
+            }
+        }
+        if !port_source_updates.is_empty() {
+            let mut stmt =
+                tx.prepare("UPDATE native_port_sources SET local_path = ?1 WHERE id = ?2")?;
+            for (id, rewritten) in port_source_updates {
+                stmt.execute(params![rewritten, id])?;
+                updated += 1;
+            }
+        }
+
+        let mut port_launch_updates: Vec<(i64, String)> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT id, local_launch_path FROM native_ports WHERE local_launch_path IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (id, path) = r?;
+                if let Some(rewritten) = replace_path_prefix(&path, old_norm, new_norm) {
+                    port_launch_updates.push((id, rewritten));
+                }
+            }
+        }
+        if !port_launch_updates.is_empty() {
+            let mut stmt =
+                tx.prepare("UPDATE native_ports SET local_launch_path = ?1 WHERE id = ?2")?;
+            for (id, rewritten) in port_launch_updates {
+                stmt.execute(params![rewritten, id])?;
+                updated += 1;
+            }
+        }
+
+        let mut port_override_updates: Vec<(String, String)> = Vec::new();
+        {
+            let mut stmt = tx.prepare(
+                "SELECT port_key, custom_exe_path FROM native_port_launch_overrides",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for r in rows {
+                let (port_key, path) = r?;
+                if let Some(rewritten) = replace_path_prefix(&path, old_norm, new_norm) {
+                    port_override_updates.push((port_key, rewritten));
+                }
+            }
+        }
+        if !port_override_updates.is_empty() {
+            let mut stmt = tx.prepare(
+                "UPDATE native_port_launch_overrides SET custom_exe_path = ?1 WHERE port_key = ?2",
+            )?;
+            for (port_key, rewritten) in port_override_updates {
+                stmt.execute(params![rewritten, port_key])?;
+                updated += 1;
+            }
+        }
+
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub fn reconcile_startup_library_state(
+        &mut self,
+        paths: &crate::portable::PortablePaths,
+    ) -> AppResult<bool> {
+        let settings = self.get_settings()?;
+        if self.get_setting_value("library_mode").is_none()
+            && !settings.main_rom_folder.trim().is_empty()
+        {
+            let inferred = if paths_equal_os(
+                &settings.main_rom_folder,
+                &paths.roms_dir.display().to_string(),
+            ) {
+                "managed"
+            } else {
+                "external"
+            };
+            self.set_setting_value("library_mode", inferred)?;
+        }
+
+        let mut relocated = 0usize;
+        if paths.is_portable_mode() {
+            let current_root = paths.portable_root().display().to_string();
+            let last_root = self.get_setting_value("portable_root_last");
+            if let Some(ref old_root) = last_root {
+                if !old_root.trim().is_empty() && !paths_equal_os(old_root, &current_root) {
+                    relocated = self.relocate_portable_root(old_root, &current_root)?;
+                }
+            } else {
+                let refreshed = self.get_settings()?;
+                if refreshed.library_mode == "managed"
+                    && !refreshed.main_rom_folder.trim().is_empty()
+                {
+                    let main_p = Path::new(&refreshed.main_rom_folder);
+                    let looks_like_roms = main_p
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|n| n.eq_ignore_ascii_case("ROMs"));
+                    if !main_p.exists() && paths.roms_dir.exists() && looks_like_roms {
+                        if let Some(old_parent) = main_p.parent() {
+                            relocated = self.relocate_portable_root(
+                                &old_parent.display().to_string(),
+                                &current_root,
+                            )?;
+                        }
+                    }
+                }
+            }
+            self.set_setting_value("portable_root_last", &current_root)?;
+        }
+
+        Ok(relocated > 0)
+    }
 }
 
-type OneG1RCandidateRow = (i64, i64, String, String, String, String);
+fn insert_games_and_roms_tx(
+    tx: &rusqlite::Transaction<'_>,
+    system_id: i64,
+    parsed: &ParsedDat,
+) -> AppResult<HashMap<String, i64>> {
+    let mut game_id_by_name: HashMap<String, i64> = HashMap::new();
+    let mut clone_links: Vec<(i64, String)> = Vec::new();
+
+    {
+        let mut ins_game = tx.prepare(
+            "INSERT INTO games (
+                system_id, name, description, clone_of, rom_of, category,
+                region, languages, revision_score, disc_number, classification,
+                is_1g1r, status, total_size, matched_size, rom_count, matched_rom_count
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1, 'missing', ?12, 0, ?13, 0)",
+        )?;
+        let mut ins_rom = tx.prepare(
+            "INSERT INTO roms (
+                game_id, system_id, rom_name, size, crc, md5, sha1, serial, status
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'missing')",
+        )?;
+
+        for game in &parsed.games {
+            let first_rom_name = game.roms.first().map(|r| r.rom_name.as_str()).unwrap_or("");
+            let classification = classify_rom(&game.name, first_rom_name);
+            let total_size: i64 = game.roms.iter().filter_map(|r| r.size).sum();
+            let rom_count = game.roms.len() as i64;
+
+            ins_game.execute(params![
+                system_id,
+                game.name,
+                game.description,
+                game.clone_of,
+                game.rom_of,
+                game.category,
+                game.region,
+                game.languages,
+                game.revision_score,
+                game.disc_number,
+                classification,
+                total_size,
+                rom_count,
+            ])?;
+            let game_id = tx.last_insert_rowid();
+            game_id_by_name.insert(game.name.to_lowercase(), game_id);
+            if let Some(ref clone_of) = game.clone_of {
+                if !clone_of.trim().is_empty() {
+                    clone_links.push((game_id, clone_of.to_lowercase()));
+                }
+            }
+
+            for rom in &game.roms {
+                ins_rom.execute(params![
+                    game_id,
+                    system_id,
+                    rom.rom_name,
+                    rom.size,
+                    rom.crc,
+                    rom.md5,
+                    rom.sha1,
+                    rom.serial,
+                ])?;
+            }
+        }
+    }
+
+    if !clone_links.is_empty() {
+        let mut upd_parent = tx.prepare("UPDATE games SET parent_game_id = ?1 WHERE id = ?2")?;
+        for (game_id, parent_name_lower) in clone_links {
+            if let Some(&parent_id) = game_id_by_name.get(&parent_name_lower) {
+                if parent_id != game_id {
+                    upd_parent.execute(params![parent_id, game_id])?;
+                }
+            }
+        }
+    }
+
+    Ok(game_id_by_name)
+}
 
 fn map_system_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SystemSummary> {
     Ok(SystemSummary {
@@ -732,11 +1389,18 @@ fn map_system_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SystemSum
         dat_path: row.get(4)?,
         rom_folder: row.get(5)?,
         last_scanned: row.get(6)?,
-        total_roms: row.get(7)?,
-        have_count: row.get(8)?,
-        missing_count: row.get(9)?,
-        bad_hash_count: row.get(10)?,
-        extra_count: row.get(11)?,
+        catalog_id: row.get(7)?,
+        dat_last_checked: row.get(8)?,
+        media_slug: row.get(9)?,
+        ra_console_id: row.get(10)?,
+        total_roms: row.get(11)?,
+        have_count: row.get(12)?,
+        partial_count: row.get(13)?,
+        missing_count: row.get(14)?,
+        bad_hash_count: row.get(15)?,
+        extra_count: row.get(16)?,
+        total_size: row.get(17)?,
+        matched_size: row.get(18)?,
         folder_has_files: false,
         subcategories: Vec::new(),
     })
@@ -762,12 +1426,42 @@ fn build_subcategories(counts: [i64; 10]) -> Vec<SystemSubcategory> {
         .collect()
 }
 
+fn paths_equal_os(a: &str, b: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let na = a
+            .trim()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        let nb = b
+            .trim()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase();
+        na == nb
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        a.trim().trim_end_matches('/') == b.trim().trim_end_matches('/')
+    }
+}
+
 fn replace_path_prefix(full_path: &str, old_prefix: &str, new_prefix: &str) -> Option<String> {
-    if full_path.len() < old_prefix.len() {
+    let old_norm = old_prefix.trim_end_matches(['\\', '/']);
+    let new_norm = new_prefix.trim_end_matches(['\\', '/']);
+    if old_norm.is_empty()
+        || full_path.len() < old_norm.len()
+        || !full_path.is_char_boundary(old_norm.len())
+    {
         return None;
     }
-    let (head, tail) = full_path.split_at(old_prefix.len());
-    if !head.eq_ignore_ascii_case(old_prefix) {
+    let (head, tail) = full_path.split_at(old_norm.len());
+    #[cfg(target_os = "windows")]
+    let matches = head.eq_ignore_ascii_case(old_norm);
+    #[cfg(not(target_os = "windows"))]
+    let matches = head == old_norm;
+    if !matches {
         return None;
     }
     if tail.is_empty()
@@ -775,7 +1469,7 @@ fn replace_path_prefix(full_path: &str, old_prefix: &str, new_prefix: &str) -> O
         || tail.starts_with('/')
         || tail.starts_with(" :: ")
     {
-        Some(format!("{}{}", new_prefix, tail))
+        Some(format!("{}{}", new_norm, tail))
     } else {
         None
     }

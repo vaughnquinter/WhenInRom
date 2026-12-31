@@ -276,41 +276,132 @@ pub fn find_exact_hash_match<F>(
     by_sha1: &HashMap<String, Vec<usize>>,
     by_md5: &HashMap<String, Vec<usize>>,
     by_crc: &HashMap<String, Vec<usize>>,
-    mut accept: F,
+    accept: F,
 ) -> Option<usize>
 where
     F: FnMut(usize, Option<Option<i64>>) -> bool,
 {
-    for sha in [&cand.sha1, &cand.headerless_sha1].into_iter().flatten() {
-        if let Some(list) = by_sha1.get(sha) {
-            if let Some(&idx) = list.iter().find(|&&i| accept(i, None)) {
-                return Some(idx);
+    find_exact_hash_match_with_method(cand, by_sha1, by_md5, by_crc, accept).map(|(idx, _)| idx)
+}
+
+pub fn find_exact_hash_match_with_method<F>(
+    cand: &ScannedCandidate,
+    by_sha1: &HashMap<String, Vec<usize>>,
+    by_md5: &HashMap<String, Vec<usize>>,
+    by_crc: &HashMap<String, Vec<usize>>,
+    mut accept: F,
+) -> Option<(usize, &'static str)>
+where
+    F: FnMut(usize, Option<Option<i64>>) -> bool,
+{
+    for (sha_opt, method) in [
+        (&cand.sha1, "exact_sha1"),
+        (&cand.headerless_sha1, "exact_headerless"),
+    ] {
+        if let Some(sha) = sha_opt {
+            if let Some(list) = by_sha1.get(sha) {
+                if let Some(&idx) = list.iter().find(|&&i| accept(i, None)) {
+                    return Some((idx, method));
+                }
             }
         }
     }
 
-    for md5 in [&cand.md5, &cand.headerless_md5].into_iter().flatten() {
-        if let Some(list) = by_md5.get(md5) {
-            if let Some(&idx) = list.iter().find(|&&i| accept(i, None)) {
-                return Some(idx);
+    for (md5_opt, method) in [
+        (&cand.md5, "exact_md5"),
+        (&cand.headerless_md5, "exact_headerless"),
+    ] {
+        if let Some(md5) = md5_opt {
+            if let Some(list) = by_md5.get(md5) {
+                if let Some(&idx) = list.iter().find(|&&i| accept(i, None)) {
+                    return Some((idx, method));
+                }
             }
         }
     }
 
-    for (crc_opt, sz_opt) in [
-        (&cand.crc, Some(cand.size)),
-        (&cand.headerless_crc, cand.headerless_size),
+    for (crc_opt, sz_opt, method) in [
+        (&cand.crc, Some(cand.size), "exact_crc"),
+        (
+            &cand.headerless_crc,
+            cand.headerless_size,
+            "exact_headerless",
+        ),
     ] {
         if let Some(crc) = crc_opt {
             if let Some(list) = by_crc.get(crc) {
                 if let Some(&idx) = list.iter().find(|&&i| accept(i, Some(sz_opt))) {
-                    return Some(idx);
+                    return Some((idx, method));
                 }
             }
         }
     }
 
     None
+}
+
+pub fn classify_mismatch_reason_parts(
+    verified_format: Option<&str>,
+    file_name: &str,
+    cand_size: i64,
+    has_any_hash: bool,
+    expected_size: Option<i64>,
+    duplicate_hash_hit: bool,
+) -> &'static str {
+    if duplicate_hash_hit {
+        return "duplicate_hash_fallback";
+    }
+    let fmt = verified_format.unwrap_or("");
+    if fmt == "chd" {
+        return "chd_container";
+    }
+    if !has_any_hash {
+        let lower = file_name.to_ascii_lowercase();
+        if matches!(fmt, "rvz" | "cso")
+            || lower.ends_with(".wia")
+            || lower.ends_with(".ciso")
+            || lower.ends_with(".nkit.iso")
+        {
+            return "unhashed_format";
+        }
+        if fmt == "loose" && cand_size > 33_554_432 {
+            return "hash_skipped_large";
+        }
+        return "unhashed_format";
+    }
+    if let Some(exp_sz) = expected_size {
+        let delta = (cand_size - exp_sz).abs();
+        if matches!(delta, 16 | 64 | 128 | 512) {
+            "header_mismatch"
+        } else if cand_size == exp_sz {
+            "content_mismatch"
+        } else {
+            "size_and_hash_mismatch"
+        }
+    } else {
+        "hash_mismatch"
+    }
+}
+
+pub fn classify_mismatch_reason(
+    cand: &ScannedCandidate,
+    expected_size: Option<i64>,
+    duplicate_hash_hit: bool,
+) -> &'static str {
+    let has_any_hash = cand.crc.is_some()
+        || cand.md5.is_some()
+        || cand.sha1.is_some()
+        || cand.headerless_crc.is_some()
+        || cand.headerless_md5.is_some()
+        || cand.headerless_sha1.is_some();
+    classify_mismatch_reason_parts(
+        cand.verified_format.as_deref(),
+        &cand.file_name,
+        cand.size,
+        has_any_hash,
+        expected_size,
+        duplicate_hash_hit,
+    )
 }
 
 pub fn match_candidates(dat_roms: &[RomEntryView], candidates: &[ScannedCandidate]) -> ScanOutput {
@@ -361,34 +452,45 @@ pub fn match_candidates(dat_roms: &[RomEntryView], candidates: &[ScannedCandidat
     let mut unmatched_candidates: Vec<usize> = Vec::new();
 
     for (cand_idx, cand) in candidates.iter().enumerate() {
-        let matched_idx = find_exact_hash_match(cand, &by_sha1, &by_md5, &by_crc, |i, crc_sz| {
-            if matched_rom_indices.contains(&i) {
-                return false;
-            }
-            match crc_sz {
-                None => true,
-                Some(sz_opt) => {
-                    dat_roms[i].size.is_none()
-                        || sz_opt.is_none()
-                        || dat_roms[i].size == sz_opt
+        let matched = find_exact_hash_match_with_method(
+            cand,
+            &by_sha1,
+            &by_md5,
+            &by_crc,
+            |i, crc_sz| {
+                if matched_rom_indices.contains(&i) {
+                    return false;
                 }
-            }
-        });
+                match crc_sz {
+                    None => true,
+                    Some(sz_opt) => {
+                        dat_roms[i].size.is_none()
+                            || sz_opt.is_none()
+                            || dat_roms[i].size == sz_opt
+                    }
+                }
+            },
+        );
 
-        if let Some(idx) = matched_idx {
+        if let Some((idx, method)) = matched {
             matched_rom_indices.insert(idx);
             let rom = &dat_roms[idx];
             let display_path = match &cand.archive_member {
                 Some(m) => format!("{} :: {}", cand.file_path, m),
                 None => cand.file_path.clone(),
             };
-            updates.push((
-                rom.id,
-                "have".to_string(),
-                Some(display_path),
-                Some(cand.size),
-                cand.crc.clone().or_else(|| cand.headerless_crc.clone()),
-            ));
+            updates.push(ScanUpdateRow {
+                rom_id: rom.id,
+                status: "have".to_string(),
+                matched_file_path: Some(display_path),
+                matched_file_size: Some(cand.size),
+                matched_crc: cand.crc.clone().or_else(|| cand.headerless_crc.clone()),
+                matched_md5: cand.md5.clone().or_else(|| cand.headerless_md5.clone()),
+                matched_sha1: cand.sha1.clone().or_else(|| cand.headerless_sha1.clone()),
+                verified_format: cand.verified_format.clone(),
+                match_method: Some(method.to_string()),
+                mismatch_reason: None,
+            });
         } else {
             unmatched_candidates.push(cand_idx);
         }
@@ -405,32 +507,33 @@ pub fn match_candidates(dat_roms: &[RomEntryView], candidates: &[ScannedCandidat
         let stem = strip_rom_extensions(lookup_name);
         let stem_lower = stem.to_lowercase();
 
-        let mut matched_idx =
-            match_by_disc_header(cand, dat_roms, &by_game_id, &matched_rom_indices);
+        let mut matched: Option<(usize, &'static str)> =
+            match_by_disc_header(cand, dat_roms, &by_game_id, &matched_rom_indices)
+                .map(|i| (i, "disc_header"));
 
-        if matched_idx.is_none() {
+        if matched.is_none() {
             if let Some(list) = by_rom_name.get(&lookup_lower) {
                 if let Some(&idx) = list.iter().find(|i| !matched_rom_indices.contains(i)) {
-                    matched_idx = Some(idx);
+                    matched = Some((idx, "rom_name"));
                 }
             }
         }
-        if matched_idx.is_none() {
+        if matched.is_none() {
             if let Some(list) = by_stem.get(&stem_lower) {
                 if let Some(&idx) = list.iter().find(|i| !matched_rom_indices.contains(i)) {
-                    matched_idx = Some(idx);
+                    matched = Some((idx, "stem"));
                 }
             }
         }
 
-        if matched_idx.is_none() {
+        if matched.is_none() {
             let cand_class = classify_rom(stem, lookup_name);
             if !matches!(
                 cand_class.as_str(),
                 "bios" | "homebrew" | "prototype" | "hack"
             ) {
                 let hints = extract_region_hints(lookup_name);
-                matched_idx = match_title_bucket(
+                matched = match_title_bucket(
                     stem,
                     &hints,
                     dat_roms,
@@ -447,24 +550,53 @@ pub fn match_candidates(dat_roms: &[RomEntryView], candidates: &[ScannedCandidat
                             &matched_rom_indices,
                         )
                     })
-                });
+                })
+                .map(|i| (i, "title_fuzzy"));
             }
         }
 
-        if let Some(idx) = matched_idx {
+        if let Some((idx, match_method)) = matched {
+            let duplicate_hash_hit = find_exact_hash_match(
+                cand,
+                &by_sha1,
+                &by_md5,
+                &by_crc,
+                |i, crc_sz| {
+                    if !matched_rom_indices.contains(&i) {
+                        return false;
+                    }
+                    match crc_sz {
+                        None => true,
+                        Some(sz_opt) => {
+                            dat_roms[i].size.is_none()
+                                || sz_opt.is_none()
+                                || dat_roms[i].size == sz_opt
+                        }
+                    }
+                },
+            )
+            .is_some();
+
             matched_rom_indices.insert(idx);
             let rom = &dat_roms[idx];
+            let mismatch_reason =
+                classify_mismatch_reason(cand, rom.size, duplicate_hash_hit);
             let display_path = match &cand.archive_member {
                 Some(m) => format!("{} :: {}", cand.file_path, m),
                 None => cand.file_path.clone(),
             };
-            updates.push((
-                rom.id,
-                "bad_hash".to_string(),
-                Some(display_path),
-                Some(cand.size),
-                cand.crc.clone().or_else(|| cand.headerless_crc.clone()),
-            ));
+            updates.push(ScanUpdateRow {
+                rom_id: rom.id,
+                status: "bad_hash".to_string(),
+                matched_file_path: Some(display_path),
+                matched_file_size: Some(cand.size),
+                matched_crc: cand.crc.clone().or_else(|| cand.headerless_crc.clone()),
+                matched_md5: cand.md5.clone().or_else(|| cand.headerless_md5.clone()),
+                matched_sha1: cand.sha1.clone().or_else(|| cand.headerless_sha1.clone()),
+                verified_format: cand.verified_format.clone(),
+                match_method: Some(match_method.to_string()),
+                mismatch_reason: Some(mismatch_reason.to_string()),
+            });
         } else {
             extras.push((
                 cand.file_path.clone(),
@@ -506,6 +638,7 @@ mod tests {
         let dat_roms = vec![
             RomEntryView {
                 id: 10,
+                game_id: 1,
                 system_id: 1,
                 system_name: "SNES".to_string(),
                 game_name: "Chrono Trigger (USA)".to_string(),
@@ -521,9 +654,15 @@ mod tests {
                 matched_file_path: None,
                 matched_file_size: None,
                 matched_crc: None,
+                matched_md5: None,
+                matched_sha1: None,
+                verified_format: None,
+                match_method: None,
+                mismatch_reason: None,
             },
             RomEntryView {
                 id: 11,
+                game_id: 2,
                 system_id: 1,
                 system_name: "SNES".to_string(),
                 game_name: "EarthBound (USA)".to_string(),
@@ -539,6 +678,11 @@ mod tests {
                 matched_file_path: None,
                 matched_file_size: None,
                 matched_crc: None,
+                matched_md5: None,
+                matched_sha1: None,
+                verified_format: None,
+                match_method: None,
+                mismatch_reason: None,
             },
         ];
 
@@ -559,6 +703,7 @@ mod tests {
                 disc_num: None,
                 disc_rev: None,
                 disc_title: None,
+                verified_format: Some("loose".to_string()),
             },
             ScannedCandidate {
                 file_path: "EarthBound (USA).sfc".to_string(),
@@ -576,15 +721,198 @@ mod tests {
                 disc_num: None,
                 disc_rev: None,
                 disc_title: None,
+                verified_format: Some("loose".to_string()),
             },
         ];
 
         let out = match_candidates(&dat_roms, &cands);
         assert_eq!(out.updates.len(), 2);
-        assert_eq!(out.updates[0].0, 10);
-        assert_eq!(out.updates[0].1, "have");
-        assert_eq!(out.updates[1].0, 11);
-        assert_eq!(out.updates[1].1, "bad_hash");
+        assert_eq!(out.updates[0].rom_id, 10);
+        assert_eq!(out.updates[0].status, "have");
+        assert_eq!(out.updates[0].match_method.as_deref(), Some("exact_crc"));
+        assert!(out.updates[0].mismatch_reason.is_none());
+        assert_eq!(out.updates[1].rom_id, 11);
+        assert_eq!(out.updates[1].status, "bad_hash");
+        assert_eq!(out.updates[1].match_method.as_deref(), Some("rom_name"));
+        assert_eq!(
+            out.updates[1].mismatch_reason.as_deref(),
+            Some("content_mismatch")
+        );
         assert!(out.extras.is_empty());
+    }
+
+    #[test]
+    fn classifies_mismatch_reasons_accurately() {
+        let make_rom = |id: i64, game: &str, rom: &str, size: i64, crc: &str, serial: Option<&str>| {
+            RomEntryView {
+                id,
+                game_id: id,
+                system_id: 1,
+                system_name: "Test".to_string(),
+                game_name: game.to_string(),
+                rom_name: rom.to_string(),
+                region: "USA".to_string(),
+                size: Some(size),
+                crc: Some(crc.to_string()),
+                md5: None,
+                sha1: None,
+                serial: serial.map(str::to_string),
+                status: "missing".to_string(),
+                classification: "retail".to_string(),
+                matched_file_path: None,
+                matched_file_size: None,
+                matched_crc: None,
+                matched_md5: None,
+                matched_sha1: None,
+                verified_format: None,
+                match_method: None,
+                mismatch_reason: None,
+            }
+        };
+
+        // 1. Header mismatch (+512 B)
+        let snes_roms = vec![make_rom(1, "Super Metroid (USA)", "Super Metroid (USA).sfc", 3_145_728, "11111111", None)];
+        let headered = vec![ScannedCandidate {
+            file_path: "sm.7z".to_string(),
+            file_name: "sm.7z".to_string(),
+            archive_member: Some("Super Metroid (USA).sfc".to_string()),
+            size: 3_145_728 + 512,
+            crc: Some("22222222".to_string()),
+            md5: None,
+            sha1: None,
+            headerless_size: None,
+            headerless_crc: None,
+            headerless_md5: None,
+            headerless_sha1: None,
+            disc_game_id: None,
+            disc_num: None,
+            disc_rev: None,
+            disc_title: None,
+            verified_format: Some("7z".to_string()),
+        }];
+        let out = match_candidates(&snes_roms, &headered);
+        assert_eq!(out.updates[0].mismatch_reason.as_deref(), Some("header_mismatch"));
+
+        // 2. RVZ matched by disc header without hashes -> unhashed_format
+        let gc_roms = vec![make_rom(2, "Metroid Prime (USA)", "Metroid Prime (USA).iso", 1_459_978_240, "33333333", Some("DL-DOL-GM8E-USA"))];
+        let rvz = vec![ScannedCandidate {
+            file_path: "mp.rvz".to_string(),
+            file_name: "mp.rvz".to_string(),
+            archive_member: None,
+            size: 900_000_000,
+            crc: None,
+            md5: None,
+            sha1: None,
+            headerless_size: None,
+            headerless_crc: None,
+            headerless_md5: None,
+            headerless_sha1: None,
+            disc_game_id: Some("GM8E".to_string()),
+            disc_num: Some(0),
+            disc_rev: Some(0),
+            disc_title: Some("Metroid Prime".to_string()),
+            verified_format: Some("rvz".to_string()),
+        }];
+        let out = match_candidates(&gc_roms, &rvz);
+        assert_eq!(out.updates[0].match_method.as_deref(), Some("disc_header"));
+        assert_eq!(out.updates[0].mismatch_reason.as_deref(), Some("unhashed_format"));
+
+        // 3. CHD matched by stem -> chd_container
+        let psx_roms = vec![make_rom(3, "Ridge Racer (USA)", "Ridge Racer (USA) (Track 1).bin", 500_000_000, "44444444", None)];
+        let chd = vec![ScannedCandidate {
+            file_path: "Ridge Racer (USA).chd".to_string(),
+            file_name: "Ridge Racer (USA).chd".to_string(),
+            archive_member: None,
+            size: 300_000_000,
+            crc: None,
+            md5: None,
+            sha1: Some("abcd".repeat(10)),
+            headerless_size: None,
+            headerless_crc: None,
+            headerless_md5: None,
+            headerless_sha1: None,
+            disc_game_id: None,
+            disc_num: None,
+            disc_rev: None,
+            disc_title: None,
+            verified_format: Some("chd".to_string()),
+        }];
+        let out = match_candidates(&psx_roms, &chd);
+        assert_eq!(out.updates[0].match_method.as_deref(), Some("stem"));
+        assert_eq!(out.updates[0].mismatch_reason.as_deref(), Some("chd_container"));
+
+        // 4. Large loose file skipped (> 32 MiB) -> hash_skipped_large
+        let big = vec![ScannedCandidate {
+            file_path: "Ridge Racer (USA) (Track 1).bin".to_string(),
+            file_name: "Ridge Racer (USA) (Track 1).bin".to_string(),
+            archive_member: None,
+            size: 40_000_000,
+            crc: None,
+            md5: None,
+            sha1: None,
+            headerless_size: None,
+            headerless_crc: None,
+            headerless_md5: None,
+            headerless_sha1: None,
+            disc_game_id: None,
+            disc_num: None,
+            disc_rev: None,
+            disc_title: None,
+            verified_format: Some("loose".to_string()),
+        }];
+        let out = match_candidates(&psx_roms, &big);
+        assert_eq!(out.updates[0].mismatch_reason.as_deref(), Some("hash_skipped_large"));
+
+        // 5. Duplicate hash copy falling back onto another ROM by title -> duplicate_hash_fallback
+        let dup_roms = vec![
+            make_rom(10, "Game Alpha (USA)", "Game Alpha (USA).sfc", 1024, "aaaaaaaa", None),
+            make_rom(11, "Game Alpha (USA) (Rev 1)", "Game Alpha (USA) (Rev 1).sfc", 1024, "bbbbbbbb", None),
+        ];
+        let dup_cands = vec![
+            ScannedCandidate {
+                file_path: "Game Alpha (USA).sfc".to_string(),
+                file_name: "Game Alpha (USA).sfc".to_string(),
+                archive_member: None,
+                size: 1024,
+                crc: Some("aaaaaaaa".to_string()),
+                md5: None,
+                sha1: None,
+                headerless_size: None,
+                headerless_crc: None,
+                headerless_md5: None,
+                headerless_sha1: None,
+                disc_game_id: None,
+                disc_num: None,
+                disc_rev: None,
+                disc_title: None,
+                verified_format: Some("loose".to_string()),
+            },
+            ScannedCandidate {
+                file_path: "Game Alpha (USA) (Copy).sfc".to_string(),
+                file_name: "Game Alpha (USA) (Copy).sfc".to_string(),
+                archive_member: None,
+                size: 1024,
+                crc: Some("aaaaaaaa".to_string()),
+                md5: None,
+                sha1: None,
+                headerless_size: None,
+                headerless_crc: None,
+                headerless_md5: None,
+                headerless_sha1: None,
+                disc_game_id: None,
+                disc_num: None,
+                disc_rev: None,
+                disc_title: None,
+                verified_format: Some("loose".to_string()),
+            },
+        ];
+        let out = match_candidates(&dup_roms, &dup_cands);
+        assert_eq!(out.updates[0].status, "have");
+        assert_eq!(out.updates[1].status, "bad_hash");
+        assert_eq!(out.updates[1].match_method.as_deref(), Some("title_fuzzy"));
+        assert_eq!(
+            out.updates[1].mismatch_reason.as_deref(),
+            Some("duplicate_hash_fallback")
+        );
     }
 }

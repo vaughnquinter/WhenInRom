@@ -1,78 +1,96 @@
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import {
+  Bookmark,
   ChevronDown,
   ChevronRight,
-  FileWarning,
   Folder,
   FolderOpen,
-  Globe,
-  HardDrive,
-  History,
-  LayoutDashboard,
-  ListTodo,
+  HeartPulse,
+  Layers,
+  LayoutGrid,
+  List,
+  PanelLeftClose,
+  PanelLeftOpen,
   Settings,
-  Tag,
 } from "lucide-react";
-import { EXTRA_CATEGORIES } from "../../domain/extras";
-import { formatPercent, getPercentColorClass } from "../../domain/formatters";
-import { filterVisibleSystems, groupByManufacturer } from "../../domain/systems";
+import { tauriApi } from "../../api/tauri";
+import { formatPercent } from "../../domain/formatters";
+import { filterVisibleSystems, groupByManufacturer, splitSystemName } from "../../domain/systems";
 import { useLocalStorageState } from "../../hooks/useLocalStorageState";
 import { useSidebarResize } from "../../hooks/useSidebarResize";
 import { useAppContext } from "../../state/context";
+import type { LibraryCountsView } from "../../types";
+import { ConsoleIcon } from "../common/ConsoleIcon";
 
 export function Sidebar() {
-  const {
-    systems,
-    extraCounts,
-    ensureExtrasLoaded,
-    activeTab,
-    showEmptyFolders,
-    setActiveTab,
-    setActivityOpen,
-  } = useAppContext();
+  const { systems, activeTab, showEmptyFolders, refreshKey, setActiveTab, ensureExtrasLoaded } =
+    useAppContext();
 
-  const [expandedIds, setExpandedIds] = useLocalStorageState<Record<number, boolean>>(
-    "wheninrom.sidebar.expandedSystems",
-    {}
+  const [libCounts, setLibCounts] = useState<LibraryCountsView | null>(null);
+  const [collapsed, setCollapsed] = useLocalStorageState<boolean>(
+    "wheninrom.sidebar.collapsed",
+    false
+  );
+  const [groupByMaker, setGroupByMaker] = useLocalStorageState<boolean>(
+    "wheninrom.sidebar.groupByMaker",
+    false
   );
   const [expandedMfgs, setExpandedMfgs] = useLocalStorageState<Record<string, boolean>>(
     "wheninrom.sidebar.expandedMfgs",
     {}
   );
-  const [extrasExpanded, setExtrasExpanded] = useState<boolean | null>(null);
 
   const { width, isResizing, handleResizeStart, handleResizeReset } = useSidebarResize();
+
+  useEffect(() => {
+    let active = true;
+    if (typeof tauriApi.getLibraryCounts !== "function") {
+      return () => {
+        active = false;
+      };
+    }
+    void tauriApi
+      .getLibraryCounts()
+      .then((counts) => {
+        if (active) setLibCounts(counts);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [refreshKey]);
 
   const visibleSystems = useMemo(
     () => filterVisibleSystems(systems, showEmptyFolders),
     [systems, showEmptyFolders]
   );
 
-  const totalMissing = useMemo(
-    () => visibleSystems.reduce((acc, s) => acc + s.missingCount + s.badHashCount, 0),
+  const flatSystems = useMemo(
+    () =>
+      visibleSystems
+        .map((sys) => ({ sys, consoleName: splitSystemName(sys.name).consoleName }))
+        .sort((a, b) => a.consoleName.localeCompare(b.consoleName)),
     [visibleSystems]
-  );
-
-  const totalExtras = useMemo(() => systems.reduce((acc, s) => acc + s.extraCount, 0), [systems]);
-
-  const populatedExtraCats = useMemo(
-    () => EXTRA_CATEGORIES.filter((c) => (extraCounts[c.key] ?? 0) > 0),
-    [extraCounts]
   );
 
   const manufacturerGroups = useMemo(() => groupByManufacturer(visibleSystems), [visibleSystems]);
 
-  const isExtrasExpanded = extrasExpanded ?? activeTab.kind === "extras";
-  const isExtrasSelected = activeTab.kind === "extras";
-  const isExtrasAllActive =
-    isExtrasSelected && (!activeTab.category || activeTab.category === "all");
+  const totalActionableIssues = useMemo(
+    () => visibleSystems.reduce((acc, s) => acc + s.badHashCount + s.extraCount, 0),
+    [visibleSystems]
+  );
+  const totalMissing = useMemo(
+    () => visibleSystems.reduce((acc, s) => acc + s.missingCount, 0),
+    [visibleSystems]
+  );
 
-  const toggleExpand = (systemId: number) => {
-    setExpandedIds((prev) => ({
-      ...prev,
-      [systemId]: !(prev[systemId] ?? false),
-    }));
-  };
+  const collectionsCount = useMemo(() => {
+    if (!libCounts) return 0;
+    return libCounts.favorites + libCounts.playNext;
+  }, [libCounts]);
+
+  const isHealthActive = activeTab.kind === "missing" || activeTab.kind === "extras";
+  const isCollectionsActive = activeTab.kind === "collection";
 
   const toggleMfg = (mfg: string, currentlyExpanded: boolean) => {
     setExpandedMfgs((prev) => ({
@@ -83,357 +101,366 @@ export function Sidebar() {
 
   return (
     <aside
-      style={{ width: `${width}px` }}
-      className="relative shrink-0 border-r border-border-subtle bg-surface-elevated/60 flex flex-col h-full select-none"
+      style={{ width: collapsed ? "60px" : `${width}px` }}
+      className="relative shrink-0 border-r border-border-subtle bg-surface-elevated/85 flex flex-col h-full select-none transition-[width] duration-150"
     >
-      {/* Navigation */}
-      <div className="flex-1 overflow-y-auto px-3 py-3 space-y-6">
-        <div className="space-y-1">
+      <div className={`flex-1 overflow-y-auto py-3 space-y-5 ${collapsed ? "px-1.5" : "px-2.5"}`}>
+        {/* Primary Navigation */}
+        <nav className="space-y-0.5" aria-label="Primary navigation">
           <NavButton
+            collapsed={collapsed}
             active={activeTab.kind === "overview"}
             onClick={() => setActiveTab({ kind: "overview" })}
-            icon={<LayoutDashboard className="w-4 h-4" />}
-            label="Overview"
+            icon={<LayoutGrid className="w-4 h-4 shrink-0" />}
+            label="Library"
           />
           <NavButton
-            active={activeTab.kind === "missing"}
-            onClick={() => setActiveTab({ kind: "missing" })}
-            icon={<ListTodo className="w-4 h-4" />}
-            label="What I Need"
-            badge={totalMissing > 0 ? totalMissing.toLocaleString() : undefined}
-            badgeTone="amber"
+            collapsed={collapsed}
+            active={isCollectionsActive}
+            onClick={() => {
+              if (!isCollectionsActive) {
+                setActiveTab({ kind: "collection", builtIn: "favorites" });
+              }
+            }}
+            icon={<Bookmark className="w-4 h-4 shrink-0" />}
+            label="Collections"
+            badge={collectionsCount > 0 ? collectionsCount.toLocaleString() : undefined}
           />
-          <div className="space-y-0.5">
-            <div
-              className={`w-full rounded-lg transition-colors flex items-center gap-1 ${
-                isExtrasAllActive
-                  ? "bg-zinc-800/90 text-zinc-100"
-                  : isExtrasSelected
-                    ? "bg-zinc-900/80 text-zinc-200"
-                    : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-              }`}
-            >
-              {populatedExtraCats.length > 0 ? (
-                <button
-                  onClick={() => {
-                    ensureExtrasLoaded();
-                    setExtrasExpanded(!isExtrasExpanded);
-                  }}
-                  className="p-1.5 pl-2 text-zinc-500 hover:text-zinc-300 cursor-pointer shrink-0"
-                  title={isExtrasExpanded ? "Collapse" : "Expand"}
-                >
-                  {isExtrasExpanded ? (
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  ) : (
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  )}
-                </button>
-              ) : (
-                <span className="w-6 shrink-0" />
-              )}
+          <NavButton
+            collapsed={collapsed}
+            active={isHealthActive}
+            onClick={() => {
+              if (activeTab.kind === "extras") {
+                ensureExtrasLoaded();
+              } else {
+                setActiveTab({ kind: "missing" });
+              }
+            }}
+            icon={<HeartPulse className="w-4 h-4 shrink-0" />}
+            label="Library Health"
+            badge={
+              totalActionableIssues > 0
+                ? totalActionableIssues.toLocaleString()
+                : totalMissing > 0
+                  ? totalMissing.toLocaleString()
+                  : undefined
+            }
+            badgeTone={totalActionableIssues > 0 ? "amber" : "neutral"}
+          />
+        </nav>
 
+        {/* Consoles List */}
+        <div className="space-y-1.5">
+          {!collapsed && (
+            <div className="px-2.5 flex items-center justify-between gap-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-muted truncate">
+                Consoles ({visibleSystems.length})
+              </span>
               <button
-                onClick={() => {
-                  ensureExtrasLoaded();
-                  setExtrasExpanded(true);
-                  setActiveTab({ kind: "extras", category: "all" });
-                }}
-                className="flex-1 min-w-0 py-2 pr-2.5 text-left text-xs font-medium flex items-center justify-between gap-2 cursor-pointer"
+                type="button"
+                onClick={() => setGroupByMaker((v) => !v)}
+                title={groupByMaker ? "Switch to flat list" : "Group by manufacturer"}
+                className="p-1 rounded-md text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer"
               >
-                <span className="flex items-center gap-2.5 min-w-0 truncate">
-                  <FileWarning className="w-4 h-4 shrink-0" />
-                  <span className="truncate">Extra Files</span>
-                </span>
-                {totalExtras > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-md text-[10px] tabular-nums font-semibold bg-zinc-800 text-zinc-400 shrink-0">
-                    {totalExtras.toLocaleString()}
-                  </span>
+                {groupByMaker ? (
+                  <List className="w-3.5 h-3.5" />
+                ) : (
+                  <Layers className="w-3.5 h-3.5" />
                 )}
               </button>
             </div>
+          )}
 
-            {populatedExtraCats.length > 0 && isExtrasExpanded && (
-              <div className="ml-5 pl-2.5 border-l border-zinc-800/80 space-y-0.5 py-0.5">
-                {populatedExtraCats.map((cat) => {
-                  const count = extraCounts[cat.key] ?? 0;
-                  const isCatActive = isExtrasSelected && activeTab.category === cat.key;
-                  return (
-                    <button
-                      key={cat.key}
-                      onClick={() => setActiveTab({ kind: "extras", category: cat.key })}
-                      className={`w-full px-2 py-1.5 rounded-md text-[11px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                        isCatActive
-                          ? "bg-indigo-500/15 text-indigo-300 font-medium"
-                          : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-                      }`}
-                    >
-                      <span className="flex items-center gap-1.5 min-w-0 truncate">
-                        <Tag className="w-3 h-3 shrink-0 text-zinc-500" />
-                        <span className="truncate">{cat.label}</span>
-                      </span>
-                      <span className="text-[10px] tabular-nums text-zinc-500 shrink-0">
-                        {count.toLocaleString()}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Systems List */}
-        <div>
-          <div className="px-2.5 mb-2 flex items-center justify-between gap-1.5">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500 truncate">
-              Systems ({visibleSystems.length})
-            </span>
-          </div>
+          {collapsed && <div className="mx-2 border-t border-border-subtle" />}
 
           {visibleSystems.length === 0 ? (
-            <div className="px-2.5 py-3 text-xs text-zinc-600">
-              {systems.length === 0
-                ? "No DATs imported yet."
-                : "All linked folders are empty. Toggle 'All' in Overview to show them."}
+            !collapsed && (
+              <div className="px-2.5 py-3 text-xs text-ink-muted">
+                {systems.length === 0 ? "No consoles loaded yet." : "All linked folders are empty."}
+              </div>
+            )
+          ) : collapsed ? (
+            <div className="space-y-1 flex flex-col items-center">
+              {flatSystems.map(({ sys, consoleName }) => {
+                const isSelected = activeTab.kind === "system" && activeTab.systemId === sys.id;
+                return (
+                  <button
+                    key={sys.id}
+                    type="button"
+                    onClick={() =>
+                      setActiveTab({ kind: "system", systemId: sys.id, subcategory: "all" })
+                    }
+                    title={`${consoleName} — ${sys.haveCount.toLocaleString()}/${sys.totalRoms.toLocaleString()} owned`}
+                    className={`relative w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                      isSelected
+                        ? "bg-indigo-500/15 text-ink-primary"
+                        : "text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+                    }`}
+                  >
+                    {isSelected && (
+                      <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-indigo-500" />
+                    )}
+                    <ConsoleIcon
+                      systemName={sys.name}
+                      catalogId={sys.catalogId}
+                      className="w-5 h-5"
+                    />
+                  </button>
+                );
+              })}
             </div>
-          ) : (
-            <div className="space-y-1.5">
+          ) : groupByMaker ? (
+            <div className="space-y-1">
               {manufacturerGroups.map(({ manufacturer, items }) => {
                 const hasSelectedSystem =
                   activeTab.kind === "system" && items.some((i) => i.sys.id === activeTab.systemId);
                 const isMfgExpanded = expandedMfgs[manufacturer] ?? hasSelectedSystem;
-                const mfgTotal = items.reduce((acc, i) => acc + i.sys.totalRoms, 0);
-                const mfgHave = items.reduce((acc, i) => acc + i.sys.haveCount, 0);
-                const mfgPct = formatPercent(mfgHave, mfgTotal, 1);
-
                 return (
                   <div key={manufacturer} className="space-y-0.5">
                     <button
+                      type="button"
                       onClick={() => toggleMfg(manufacturer, isMfgExpanded)}
                       className={`w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer ${
                         hasSelectedSystem
-                          ? "text-zinc-100 bg-zinc-900/60"
-                          : "text-zinc-300 hover:bg-zinc-900 hover:text-zinc-100"
+                          ? "text-ink-primary bg-surface-hover/70"
+                          : "text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
                       }`}
                     >
                       <span className="flex items-center gap-1.5 min-w-0">
                         {isMfgExpanded ? (
-                          <ChevronDown className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                          <ChevronDown className="w-3.5 h-3.5 text-ink-muted shrink-0" />
                         ) : (
-                          <ChevronRight className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                          <ChevronRight className="w-3.5 h-3.5 text-ink-muted shrink-0" />
                         )}
                         {isMfgExpanded ? (
-                          <FolderOpen className="w-3.5 h-3.5 text-indigo-400/80 shrink-0" />
+                          <FolderOpen className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
                         ) : (
-                          <Folder className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                          <Folder className="w-3.5 h-3.5 text-ink-muted shrink-0" />
                         )}
                         <span className="font-semibold truncate">{manufacturer}</span>
-                        <span className="text-[10px] text-zinc-500 shrink-0">({items.length})</span>
                       </span>
-                      <span
-                        className={`text-[10px] tabular-nums font-medium shrink-0 ${getPercentColorClass(
-                          mfgHave,
-                          mfgTotal
-                        )}`}
-                      >
-                        {mfgPct}%
+                      <span className="text-[10px] text-ink-muted tabular-nums shrink-0">
+                        {items.length}
                       </span>
                     </button>
 
                     {isMfgExpanded && (
-                      <div className="ml-3.5 pl-2 border-l border-zinc-800/80 space-y-0.5">
-                        {items.map(({ sys, consoleName }) => {
-                          const pctStr = formatPercent(sys.haveCount, sys.totalRoms, 2);
-                          const isSelectedSystem =
-                            activeTab.kind === "system" && activeTab.systemId === sys.id;
-                          const isAllActive =
-                            isSelectedSystem &&
-                            (!activeTab.subcategory || activeTab.subcategory === "all");
-                          const hasSubs = sys.subcategories.length > 0;
-                          const isExpanded = expandedIds[sys.id] ?? isSelectedSystem;
-
-                          return (
-                            <div key={sys.id} className="space-y-0.5">
-                              <div
-                                className={`w-full rounded-lg transition-colors flex items-center gap-1 ${
-                                  isAllActive
-                                    ? "bg-zinc-800/90 text-zinc-100"
-                                    : isSelectedSystem
-                                      ? "bg-zinc-900/80 text-zinc-200"
-                                      : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-                                }`}
-                              >
-                                {hasSubs ? (
-                                  <button
-                                    onClick={() => toggleExpand(sys.id)}
-                                    className="p-1.5 pl-1.5 text-zinc-500 hover:text-zinc-300 cursor-pointer shrink-0"
-                                    title={isExpanded ? "Collapse" : "Expand"}
-                                  >
-                                    {isExpanded ? (
-                                      <ChevronDown className="w-3 h-3" />
-                                    ) : (
-                                      <ChevronRight className="w-3 h-3" />
-                                    )}
-                                  </button>
-                                ) : (
-                                  <span className="w-5 shrink-0" />
-                                )}
-
-                                <button
-                                  onClick={() => {
-                                    setExpandedIds((prev) => ({
-                                      ...prev,
-                                      [sys.id]: true,
-                                    }));
-                                    setActiveTab({
-                                      kind: "system",
-                                      systemId: sys.id,
-                                      subcategory: "all",
-                                    });
-                                  }}
-                                  className="flex-1 min-w-0 py-1.5 pr-2 text-left flex items-center justify-between gap-2 cursor-pointer"
-                                >
-                                  <div className="min-w-0 flex items-center gap-1.5">
-                                    <HardDrive className="w-3 h-3 shrink-0 text-zinc-500" />
-                                    <span className="text-xs font-medium truncate" title={sys.name}>
-                                      {consoleName}
-                                    </span>
-                                  </div>
-                                  <span
-                                    className={`text-[11px] tabular-nums shrink-0 font-medium ${getPercentColorClass(
-                                      sys.haveCount,
-                                      sys.totalRoms
-                                    )}`}
-                                  >
-                                    {pctStr}%
-                                  </span>
-                                </button>
-                              </div>
-
-                              {hasSubs && isExpanded && (
-                                <div className="ml-4 pl-2 border-l border-zinc-800/80 space-y-0.5 py-0.5">
-                                  {sys.subcategories.map((sub) => {
-                                    const isSubActive =
-                                      isSelectedSystem && activeTab.subcategory === sub.key;
-                                    const subPctStr = formatPercent(
-                                      sub.haveCount,
-                                      sub.totalRoms,
-                                      2
-                                    );
-                                    return (
-                                      <button
-                                        key={sub.key}
-                                        onClick={() =>
-                                          setActiveTab({
-                                            kind: "system",
-                                            systemId: sys.id,
-                                            subcategory: sub.key,
-                                          })
-                                        }
-                                        className={`w-full px-2 py-1 rounded-md text-[11px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
-                                          isSubActive
-                                            ? "bg-indigo-500/15 text-indigo-300 font-medium"
-                                            : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
-                                        }`}
-                                      >
-                                        <span className="flex items-center gap-1.5 min-w-0 truncate">
-                                          <Globe className="w-3 h-3 shrink-0 text-zinc-500" />
-                                          <span className="truncate">{sub.label}</span>
-                                        </span>
-                                        <span className="flex items-center gap-1.5 shrink-0 tabular-nums">
-                                          <span className="text-[10px] text-zinc-500">
-                                            {sub.haveCount}/{sub.totalRoms}
-                                          </span>
-                                          <span
-                                            className={`text-[10px] font-medium ${getPercentColorClass(
-                                              sub.haveCount,
-                                              sub.totalRoms
-                                            )}`}
-                                          >
-                                            {subPctStr}%
-                                          </span>
-                                        </span>
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
+                      <div className="ml-3 pl-2 border-l border-border-subtle space-y-0.5">
+                        {items.map(({ sys, consoleName }) => (
+                          <ConsoleRow
+                            key={sys.id}
+                            sys={sys}
+                            consoleName={consoleName}
+                            selected={activeTab.kind === "system" && activeTab.systemId === sys.id}
+                            onClick={() =>
+                              setActiveTab({
+                                kind: "system",
+                                systemId: sys.id,
+                                subcategory: "all",
+                              })
+                            }
+                          />
+                        ))}
                       </div>
                     )}
                   </div>
                 );
               })}
             </div>
+          ) : (
+            <div className="space-y-0.5">
+              {flatSystems.map(({ sys, consoleName }) => (
+                <ConsoleRow
+                  key={sys.id}
+                  sys={sys}
+                  consoleName={consoleName}
+                  selected={activeTab.kind === "system" && activeTab.systemId === sys.id}
+                  onClick={() =>
+                    setActiveTab({
+                      kind: "system",
+                      systemId: sys.id,
+                      subcategory: "all",
+                    })
+                  }
+                />
+              ))}
+            </div>
           )}
         </div>
       </div>
 
-      {/* Footer Settings & Activity */}
-      <div className="p-3 border-t border-zinc-800/80 space-y-1">
+      {/* Footer */}
+      <div
+        className={`border-t border-border-subtle space-y-0.5 ${
+          collapsed ? "p-1.5 flex flex-col items-center" : "p-2.5"
+        }`}
+      >
         <NavButton
-          active={false}
-          onClick={() => setActivityOpen(true)}
-          icon={<History className="w-4 h-4" />}
-          label="Recent Activity"
-        />
-        <NavButton
+          collapsed={collapsed}
           active={activeTab.kind === "settings"}
           onClick={() => setActiveTab({ kind: "settings" })}
-          icon={<Settings className="w-4 h-4" />}
-          label="Settings & Tools"
+          icon={<Settings className="w-4 h-4 shrink-0" />}
+          label="Settings"
         />
+        <button
+          type="button"
+          onClick={() => setCollapsed((v) => !v)}
+          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          className={`rounded-lg text-xs font-medium text-ink-muted hover:text-ink-primary hover:bg-surface-hover transition-colors cursor-pointer flex items-center ${
+            collapsed ? "w-10 h-9 justify-center" : "w-full px-2.5 py-2 gap-2.5"
+          }`}
+        >
+          {collapsed ? (
+            <PanelLeftOpen className="w-4 h-4 shrink-0" />
+          ) : (
+            <>
+              <PanelLeftClose className="w-4 h-4 shrink-0" />
+              <span>Collapse</span>
+            </>
+          )}
+        </button>
       </div>
 
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize sidebar"
-        title="Drag to resize sidebar (double-click to reset)"
-        onMouseDown={handleResizeStart}
-        onDoubleClick={handleResizeReset}
-        className={`absolute top-0 right-0 bottom-0 w-1.5 -mr-0.5 cursor-col-resize z-20 transition-colors ${
-          isResizing ? "bg-indigo-500/70" : "hover:bg-indigo-500/40"
-        }`}
-      />
+      {!collapsed && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          title="Drag to resize sidebar (double-click to reset)"
+          onMouseDown={handleResizeStart}
+          onDoubleClick={handleResizeReset}
+          className={`absolute top-0 right-0 bottom-0 w-1.5 -mr-0.5 cursor-col-resize z-20 transition-colors ${
+            isResizing ? "bg-indigo-500/70" : "hover:bg-indigo-500/40"
+          }`}
+        />
+      )}
     </aside>
   );
 }
 
+function ConsoleRow({
+  sys,
+  consoleName,
+  selected,
+  onClick,
+}: {
+  sys: {
+    id: number;
+    name: string;
+    catalogId?: string | null;
+    haveCount: number;
+    totalRoms: number;
+  };
+  consoleName: string;
+  selected: boolean;
+  onClick: () => void;
+}) {
+  const pct = Number(formatPercent(sys.haveCount, sys.totalRoms, 0)) || 0;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`group relative w-full px-2 py-1.5 rounded-lg text-left overflow-hidden transition-colors cursor-pointer ${
+        selected
+          ? "bg-indigo-500/15 text-ink-primary"
+          : "text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+      }`}
+    >
+      {selected && (
+        <span className="absolute left-0 top-1.5 bottom-1.5 w-0.5 rounded-r bg-indigo-500" />
+      )}
+      <div className="flex items-center justify-between gap-2">
+        <span className="min-w-0 flex items-center gap-2">
+          <ConsoleIcon
+            systemName={sys.name}
+            catalogId={sys.catalogId}
+            className="w-4 h-4 shrink-0"
+          />
+          <span className="text-xs font-medium truncate" title={sys.name}>
+            {consoleName}
+          </span>
+        </span>
+        {sys.haveCount > 0 && (
+          <span className="text-[10px] tabular-nums text-ink-muted shrink-0">
+            {sys.haveCount.toLocaleString()}
+          </span>
+        )}
+      </div>
+      <div
+        className={`mt-1 h-[2px] w-full rounded-full bg-surface-hover overflow-hidden transition-opacity ${
+          selected ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+        }`}
+      >
+        <div
+          className="h-full bg-emerald-500/80 transition-all"
+          style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
+        />
+      </div>
+    </button>
+  );
+}
+
 function NavButton({
+  collapsed,
   active,
   onClick,
   icon,
   label,
   badge,
-  badgeTone = "zinc",
+  badgeTone = "neutral",
 }: {
+  collapsed: boolean;
   active: boolean;
   onClick: () => void;
   icon: ReactNode;
   label: string;
   badge?: string;
-  badgeTone?: "amber" | "zinc";
+  badgeTone?: "amber" | "neutral";
 }) {
+  if (collapsed) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        title={badge ? `${label} (${badge})` : label}
+        className={`relative w-10 h-10 mx-auto rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+          active
+            ? "bg-indigo-500/15 text-ink-primary"
+            : "text-ink-secondary hover:bg-surface-hover hover:text-ink-primary"
+        }`}
+      >
+        {active && (
+          <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-indigo-500" />
+        )}
+        {icon}
+        {badge && badgeTone === "amber" && (
+          <span className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-amber-500" />
+        )}
+      </button>
+    );
+  }
+
   return (
     <button
+      type="button"
       onClick={onClick}
-      className={`w-full px-2.5 py-2 rounded-lg text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+      className={`relative w-full px-2.5 py-2 rounded-lg text-xs font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
         active
-          ? "bg-zinc-800/90 text-zinc-100"
-          : "text-zinc-400 hover:bg-zinc-900 hover:text-zinc-200"
+          ? "bg-surface-hover text-ink-primary"
+          : "text-ink-secondary hover:bg-surface-hover/70 hover:text-ink-primary"
       }`}
     >
-      <span className="flex items-center gap-2.5">
+      {active && <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-r bg-indigo-500" />}
+      <span className="flex items-center gap-2.5 min-w-0">
         {icon}
-        {label}
+        <span className="truncate">{label}</span>
       </span>
       {badge && (
         <span
-          className={`px-1.5 py-0.5 rounded-md text-[10px] tabular-nums font-semibold ${
-            badgeTone === "amber" ? "bg-amber-500/15 text-amber-300" : "bg-zinc-800 text-zinc-400"
+          className={`px-1.5 py-0.5 rounded-md text-[10px] tabular-nums font-semibold shrink-0 ${
+            badgeTone === "amber"
+              ? "bg-amber-500/15 text-amber-500"
+              : "bg-surface-card text-ink-muted border border-border-subtle"
           }`}
         >
           {badge}

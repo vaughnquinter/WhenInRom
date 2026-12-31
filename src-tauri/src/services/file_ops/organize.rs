@@ -1,11 +1,10 @@
-use crate::db::Database;
-use crate::error::{lock_mutex, AppError, AppResult};
+use crate::db::DbPool;
+use crate::error::{AppError, AppResult};
 use crate::models::{FileOpItem, FileOpPreview, FileOpResult, OrganizeOptions, SystemSummary};
 use crate::services::catalog::split_manufacturer_and_console;
 use crate::services::file_ops::{is_case_only_rename, move_file_cross_volume, sanitize_filename};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use walkdir::WalkDir;
 
 fn compute_target_system_dir(
@@ -144,15 +143,14 @@ fn build_organize_preview_from_data(
 }
 
 pub fn build_organize_preview(
-    db_arc: &Arc<Mutex<Database>>,
+    db_pool: &DbPool,
     options: &OrganizeOptions,
 ) -> AppResult<FileOpPreview> {
-    let (main_folder, systems) = {
-        let db = lock_mutex(db_arc)?;
+    let (main_folder, systems) = db_pool.read(|db| {
         let settings = db.get_settings()?;
         let systems = db.get_systems()?;
-        (settings.main_rom_folder, systems)
-    };
+        Ok((settings.main_rom_folder, systems))
+    })?;
     build_organize_preview_from_data(&main_folder, systems, options)
 }
 
@@ -193,14 +191,15 @@ fn merge_dir_non_destructive(src: &Path, dst: &Path) -> Result<(usize, usize), S
 }
 
 pub fn apply_organize_collection(
-    db_arc: &Arc<Mutex<Database>>,
+    db_pool: &DbPool,
     options: &OrganizeOptions,
 ) -> AppResult<FileOpResult> {
-    let preview = build_organize_preview(db_arc, options)?;
+    let preview = build_organize_preview(db_pool, options)?;
     let mut succeeded = 0usize;
     let mut skipped = preview.skip_count;
     let mut failed = 0usize;
     let mut errors = Vec::new();
+    let mut journal_rows: Vec<(Option<i64>, &str, String, String)> = Vec::new();
 
     for item in preview.items {
         if item.status != "ready" {
@@ -211,15 +210,18 @@ pub fn apply_organize_collection(
         if item.source_path == "(missing)" {
             match fs::create_dir_all(&target_dir) {
                 Ok(()) => {
-                    let res = {
-                        let db = lock_mutex(db_arc)?;
-                        db.set_system_folder(item.id, &item.target_path)
-                    };
+                    let res = db_pool.write(|db| db.set_system_folder(item.id, &item.target_path));
                     if let Err(e) = res {
                         failed += 1;
                         errors.push(format!("{}: {}", item.label, e));
                     } else {
                         succeeded += 1;
+                        journal_rows.push((
+                            Some(item.id),
+                            "dir_create",
+                            item.source_path.clone(),
+                            item.target_path.clone(),
+                        ));
                     }
                 }
                 Err(e) => {
@@ -258,15 +260,20 @@ pub fn apply_organize_collection(
 
         match moved_ok {
             Ok(()) => {
-                let res = {
-                    let mut db = lock_mutex(db_arc)?;
+                let res = db_pool.write(|db| {
                     db.rewrite_system_folder_paths(item.id, &item.source_path, &item.target_path)
-                };
+                });
                 if let Err(e) = res {
                     failed += 1;
                     errors.push(format!("{}: {}", item.label, e));
                 } else {
                     succeeded += 1;
+                    journal_rows.push((
+                        Some(item.id),
+                        "dir_move",
+                        item.source_path.clone(),
+                        item.target_path.clone(),
+                    ));
                 }
             }
             Err(e) => {
@@ -276,10 +283,31 @@ pub fn apply_organize_collection(
         }
     }
 
+    let batch_id = if !journal_rows.is_empty() {
+        db_pool
+            .write(|db| {
+                let ts = crate::portable::now_epoch_string();
+                let bid = db.create_file_op_batch(
+                    &ts,
+                    "organize",
+                    &format!("Organized {} folder(s)", journal_rows.len()),
+                    "applied",
+                )?;
+                for (sid, op, s, d) in &journal_rows {
+                    db.insert_file_op_entry(bid, None, *sid, op, s, d, "applied", None)?;
+                }
+                Ok(Some(bid))
+            })
+            .unwrap_or(None)
+    } else {
+        None
+    };
+
     Ok(FileOpResult {
         succeeded,
         skipped,
         failed,
         errors,
+        batch_id,
     })
 }

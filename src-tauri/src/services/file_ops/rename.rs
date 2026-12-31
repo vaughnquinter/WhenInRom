@@ -1,5 +1,5 @@
-use crate::db::Database;
-use crate::error::{lock_mutex, AppResult};
+use crate::db::DbPool;
+use crate::error::AppResult;
 use crate::models::{FileOpItem, FileOpPreview, FileOpResult, RomEntryView};
 use crate::services::file_ops::{
     is_case_only_rename, is_single_member_zip, sanitize_filename, split_matched_path,
@@ -7,7 +7,6 @@ use crate::services::file_ops::{
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 fn build_rename_preview_from_roms(roms: &[RomEntryView]) -> FileOpPreview {
     let mut items = Vec::new();
@@ -125,25 +124,13 @@ fn build_rename_preview_from_roms(roms: &[RomEntryView]) -> FileOpPreview {
     }
 }
 
-pub fn build_rename_preview(
-    db_arc: &Arc<Mutex<Database>>,
-    system_id: i64,
-) -> AppResult<FileOpPreview> {
-    let roms = {
-        let db = lock_mutex(db_arc)?;
-        db.get_system_roms_raw(system_id)?
-    };
+pub fn build_rename_preview(db_pool: &DbPool, system_id: i64) -> AppResult<FileOpPreview> {
+    let roms = db_pool.read(|db| db.get_system_roms_raw(system_id))?;
     Ok(build_rename_preview_from_roms(&roms))
 }
 
-pub fn apply_canonical_rename(
-    db_arc: &Arc<Mutex<Database>>,
-    system_id: i64,
-) -> AppResult<FileOpResult> {
-    let roms = {
-        let db = lock_mutex(db_arc)?;
-        db.get_system_roms_raw(system_id)?
-    };
+pub fn apply_canonical_rename(db_pool: &DbPool, system_id: i64) -> AppResult<FileOpResult> {
+    let roms = db_pool.read(|db| db.get_system_roms_raw(system_id))?;
 
     let preview = build_rename_preview_from_roms(&roms);
     let rom_map: HashMap<i64, String> = roms
@@ -157,6 +144,7 @@ pub fn apply_canonical_rename(
     let mut errors = Vec::new();
     let mut db_updates: Vec<(i64, String)> = Vec::new();
     let mut invalidated_paths: Vec<String> = Vec::new();
+    let mut journal_rows: Vec<(i64, String, String)> = Vec::new();
 
     for item in preview.items {
         if item.status != "ready" {
@@ -180,6 +168,7 @@ pub fn apply_canonical_rename(
                         None => item.target_path.clone(),
                     };
                 db_updates.push((item.id, new_matched));
+                journal_rows.push((item.id, item.source_path, item.target_path));
             }
             Err(e) => {
                 failed += 1;
@@ -188,24 +177,44 @@ pub fn apply_canonical_rename(
         }
     }
 
-    if !db_updates.is_empty() || !invalidated_paths.is_empty() {
-        let mut db = lock_mutex(db_arc)?;
-        db.update_matched_rom_paths(&db_updates)?;
-        db.invalidate_scan_cache_paths(&invalidated_paths)?;
-    }
+    let batch_id = if !db_updates.is_empty() || !invalidated_paths.is_empty() {
+        db_pool.write(|db| {
+            db.update_matched_rom_paths(&db_updates)?;
+            db.invalidate_scan_cache_paths(&invalidated_paths)?;
+            if !journal_rows.is_empty() {
+                let ts = crate::portable::now_epoch_string();
+                let bid = db.create_file_op_batch(
+                    &ts,
+                    "rename",
+                    &format!("Renamed {} ROM(s)", journal_rows.len()),
+                    "applied",
+                )?;
+                for (rid, s, d) in &journal_rows {
+                    db.insert_file_op_entry(bid, Some(*rid), Some(system_id), "rename", s, d, "applied", None)?;
+                }
+                Ok(Some(bid))
+            } else {
+                Ok(None)
+            }
+        })?
+    } else {
+        None
+    };
 
     Ok(FileOpResult {
         succeeded,
         skipped,
         failed,
         errors,
+        batch_id,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{ParsedDat, ParsedRomEntry};
+    use crate::db::Database;
+    use crate::models::{ParsedDat, ParsedGame, ParsedRomEntry};
 
     #[test]
     fn renames_matched_rom_and_updates_db_paths() {
@@ -221,15 +230,26 @@ mod tests {
                     name: "Nintendo - SNES".to_string(),
                     description: "SNES".to_string(),
                     version: "2026".to_string(),
-                    entries: vec![ParsedRomEntry {
-                        game_name: "Chrono Trigger (USA)".to_string(),
-                        rom_name: "Chrono Trigger (USA).sfc".to_string(),
+                    games: vec![ParsedGame {
+                        name: "Chrono Trigger (USA)".to_string(),
+                        description: "Chrono Trigger (USA)".to_string(),
+                        clone_of: None,
+                        rom_of: None,
+                        category: String::new(),
                         region: "USA".to_string(),
-                        size: Some(3),
-                        crc: Some("11111111".to_string()),
-                        md5: None,
-                        sha1: None,
-                        serial: None,
+                        languages: String::new(),
+                        revision_score: 0,
+                        disc_number: None,
+                        roms: vec![ParsedRomEntry {
+                            game_name: "Chrono Trigger (USA)".to_string(),
+                            rom_name: "Chrono Trigger (USA).sfc".to_string(),
+                            region: "USA".to_string(),
+                            size: Some(3),
+                            crc: Some("11111111".to_string()),
+                            md5: None,
+                            sha1: None,
+                            serial: None,
+                        }],
                     }],
                 },
             )
@@ -243,11 +263,11 @@ mod tests {
         )])
         .unwrap();
 
-        let db_arc = Arc::new(Mutex::new(db));
-        let preview = build_rename_preview(&db_arc, sys_id).unwrap();
+        let pool = DbPool::from_database(db);
+        let preview = build_rename_preview(&pool, sys_id).unwrap();
         assert_eq!(preview.ready_count, 1);
 
-        let res = apply_canonical_rename(&db_arc, sys_id).unwrap();
+        let res = apply_canonical_rename(&pool, sys_id).unwrap();
         assert_eq!(res.succeeded, 1);
         assert_eq!(res.failed, 0);
 
@@ -255,8 +275,9 @@ mod tests {
         assert!(expected.exists());
         assert!(!src_file.exists());
 
-        let db_guard = lock_mutex(&db_arc).unwrap();
-        let rom = &db_guard.get_system_roms_raw(sys_id).unwrap()[0];
+        let rom = pool
+            .read(|db| Ok(db.get_system_roms_raw(sys_id)?[0].clone()))
+            .unwrap();
         assert_eq!(
             rom.matched_file_path.as_deref(),
             Some(expected.to_string_lossy().as_ref())

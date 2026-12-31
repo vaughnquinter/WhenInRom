@@ -1,7 +1,9 @@
+pub mod cso;
 pub mod filters;
 pub mod formats;
 pub mod hashing;
 pub mod matcher;
+pub mod verify;
 
 use crate::error::{AppError, AppResult};
 use crate::models::{AppSettings, RomEntryView, ScanProgress};
@@ -33,9 +35,22 @@ pub struct ScannedCandidate {
     pub disc_num: Option<u8>,
     pub disc_rev: Option<u8>,
     pub disc_title: Option<String>,
+    pub verified_format: Option<String>,
 }
 
-pub type ScanUpdateRow = (i64, String, Option<String>, Option<i64>, Option<String>);
+#[derive(Debug, Clone)]
+pub struct ScanUpdateRow {
+    pub rom_id: i64,
+    pub status: String,
+    pub matched_file_path: Option<String>,
+    pub matched_file_size: Option<i64>,
+    pub matched_crc: Option<String>,
+    pub matched_md5: Option<String>,
+    pub matched_sha1: Option<String>,
+    pub verified_format: Option<String>,
+    pub match_method: Option<String>,
+    pub mismatch_reason: Option<String>,
+}
 pub type ScanExtraRow = (
     String,
     String,
@@ -232,6 +247,7 @@ mod tests {
 
         let dat_roms = vec![RomEntryView {
             id: 1,
+            game_id: 1,
             system_id: 1,
             system_name: "SNES".to_string(),
             game_name: "Test Game (USA)".to_string(),
@@ -247,18 +263,38 @@ mod tests {
             matched_file_path: None,
             matched_file_size: None,
             matched_crc: None,
+            matched_md5: None,
+            matched_sha1: None,
+            verified_format: None,
+            match_method: None,
+            mismatch_reason: None,
         }];
 
         let settings = AppSettings {
             seven_zip_path: String::new(),
             chdman_path: String::new(),
+            dolphin_tool_path: String::new(),
             ra_username: String::new(),
             ra_api_key: String::new(),
+            screenscraper_username: String::new(),
+            screenscraper_password: String::new(),
+            screenscraper_dev_id: String::new(),
+            screenscraper_dev_password: String::new(),
+            igdb_client_id: String::new(),
+            igdb_client_secret: String::new(),
             main_rom_folder: String::new(),
+            library_mode: "managed".to_string(),
             hide_empty_consoles: false,
             one_g1r_enabled: false,
             one_g1r_region_order: "USA,World,Europe,Japan,Other".to_string(),
             one_g1r_filter_imports: false,
+            inbox_folder: String::new(),
+            inbox_mode: "off".to_string(),
+            theme: "dark".to_string(),
+            density: "comfortable".to_string(),
+            dat_update_frequency: "manual".to_string(),
+            auto_fetch_boxart: false,
+            auto_check_app_updates: false,
         };
         let cache = HashMap::new();
         let cancel = AtomicBool::new(false);
@@ -274,8 +310,10 @@ mod tests {
 
         let out = run_scan(&req, |_| {}).unwrap();
         assert_eq!(out.updates.len(), 1);
-        assert_eq!(out.updates[0].0, 1);
-        assert_eq!(out.updates[0].1, "have");
+        assert_eq!(out.updates[0].rom_id, 1);
+        assert_eq!(out.updates[0].status, "have");
+        assert_eq!(out.updates[0].match_method.as_deref(), Some("exact_crc"));
+        assert!(out.updates[0].mismatch_reason.is_none());
         assert_eq!(out.extras.len(), 1);
         assert_eq!(out.extras[0].1, "extra.sfc");
         assert_eq!(out.new_cache_entries.len(), 2);

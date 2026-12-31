@@ -1,10 +1,9 @@
-use crate::db::Database;
-use crate::error::{lock_mutex, AppResult};
+use crate::db::DbPool;
+use crate::error::AppResult;
 use crate::models::{ExtraFileView, FileOpItem, FileOpPreview, FileOpResult, SystemSummary};
 use crate::services::file_ops::{is_single_member_zip, move_file_cross_volume, unique_dest_path};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 fn build_wrong_system_preview_from_data(
     extras: Vec<ExtraFileView>,
@@ -129,22 +128,19 @@ fn build_wrong_system_preview_from_data(
 }
 
 pub fn build_move_wrong_system_preview(
-    db_arc: &Arc<Mutex<Database>>,
+    db_pool: &DbPool,
     system_id: Option<i64>,
 ) -> AppResult<FileOpPreview> {
-    let (extras, systems) = {
-        let db = lock_mutex(db_arc)?;
-        (db.get_extras(system_id)?, db.get_systems()?)
-    };
+    let (extras, systems) = db_pool.read(|db| Ok((db.get_extras(system_id)?, db.get_systems()?)))?;
     Ok(build_wrong_system_preview_from_data(extras, systems))
 }
 
 pub fn apply_move_wrong_system(
-    db_arc: &Arc<Mutex<Database>>,
+    db_pool: &DbPool,
     system_id: Option<i64>,
 ) -> AppResult<FileOpResult> {
-    let preview = build_move_wrong_system_preview(db_arc, system_id)?;
-    execute_move_preview(db_arc, preview)
+    let preview = build_move_wrong_system_preview(db_pool, system_id)?;
+    execute_move_preview(db_pool, preview)
 }
 
 fn build_duplicates_preview_from_data(
@@ -253,34 +249,30 @@ fn build_duplicates_preview_from_data(
 }
 
 pub fn build_move_duplicates_preview(
-    db_arc: &Arc<Mutex<Database>>,
+    db_pool: &DbPool,
     system_id: Option<i64>,
 ) -> AppResult<FileOpPreview> {
-    let (extras, systems) = {
-        let db = lock_mutex(db_arc)?;
-        (db.get_extras(system_id)?, db.get_systems()?)
-    };
+    let (extras, systems) = db_pool.read(|db| Ok((db.get_extras(system_id)?, db.get_systems()?)))?;
     Ok(build_duplicates_preview_from_data(extras, systems))
 }
 
 pub fn apply_move_duplicates(
-    db_arc: &Arc<Mutex<Database>>,
+    db_pool: &DbPool,
     system_id: Option<i64>,
 ) -> AppResult<FileOpResult> {
-    let preview = build_move_duplicates_preview(db_arc, system_id)?;
-    execute_move_preview(db_arc, preview)
+    let preview = build_move_duplicates_preview(db_pool, system_id)?;
+    execute_move_preview(db_pool, preview)
 }
 
-fn execute_move_preview(
-    db_arc: &Arc<Mutex<Database>>,
-    preview: FileOpPreview,
-) -> AppResult<FileOpResult> {
+fn execute_move_preview(db_pool: &DbPool, preview: FileOpPreview) -> AppResult<FileOpResult> {
+    let action = preview.action.clone();
     let mut succeeded = 0usize;
     let mut skipped = preview.skip_count;
     let mut failed = 0usize;
     let mut errors = Vec::new();
     let mut moved_ids: Vec<i64> = Vec::new();
     let mut invalidated_paths: Vec<String> = Vec::new();
+    let mut journal_rows: Vec<(String, String)> = Vec::new();
 
     for item in preview.items {
         if item.status != "ready" {
@@ -298,7 +290,8 @@ fn execute_move_preview(
             Ok(()) => {
                 succeeded += 1;
                 moved_ids.push(item.id);
-                invalidated_paths.push(item.source_path);
+                invalidated_paths.push(item.source_path.clone());
+                journal_rows.push((item.source_path, item.target_path));
             }
             Err(e) => {
                 failed += 1;
@@ -307,16 +300,35 @@ fn execute_move_preview(
         }
     }
 
-    if !moved_ids.is_empty() || !invalidated_paths.is_empty() {
-        let mut db = lock_mutex(db_arc)?;
-        db.delete_scanned_extras_by_ids(&moved_ids)?;
-        db.invalidate_scan_cache_paths(&invalidated_paths)?;
-    }
+    let batch_id = if !moved_ids.is_empty() || !invalidated_paths.is_empty() {
+        db_pool.write(|db| {
+            db.delete_scanned_extras_by_ids(&moved_ids)?;
+            db.invalidate_scan_cache_paths(&invalidated_paths)?;
+            if !journal_rows.is_empty() {
+                let ts = crate::portable::now_epoch_string();
+                let bid = db.create_file_op_batch(
+                    &ts,
+                    &action,
+                    &format!("Moved {} file(s)", journal_rows.len()),
+                    "applied",
+                )?;
+                for (s, d) in &journal_rows {
+                    db.insert_file_op_entry(bid, None, None, "move", s, d, "applied", None)?;
+                }
+                Ok(Some(bid))
+            } else {
+                Ok(None)
+            }
+        })?
+    } else {
+        None
+    };
 
     Ok(FileOpResult {
         succeeded,
         skipped,
         failed,
         errors,
+        batch_id,
     })
 }

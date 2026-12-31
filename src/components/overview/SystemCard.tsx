@@ -1,7 +1,10 @@
-import { ArrowRight, FolderOpen, Gamepad2, RefreshCw, Trash2 } from "lucide-react";
-import { formatPercent, formatTailPath, getPercentColorClass } from "../../domain/formatters";
+import { useEffect, useRef, useState } from "react";
+import { FolderOpen, MoreHorizontal, RefreshCw, Trash2 } from "lucide-react";
+import { formatBytes, formatPercent, getPercentColorClass } from "../../domain/formatters";
 import { splitSystemName } from "../../domain/systems";
+import { getSystemVisual } from "../../domain/systemVisuals";
 import type { SystemSummary } from "../../types";
+import { ConsoleIcon } from "../common/ConsoleIcon";
 
 interface SystemCardProps {
   system: SystemSummary;
@@ -20,125 +23,186 @@ export function SystemCard({
   onScanSystem,
   onDeleteSystem,
 }: SystemCardProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handleClickOutside);
+    return () => window.removeEventListener("mousedown", handleClickOutside);
+  }, [menuOpen]);
+
   const { manufacturer, consoleName, hasManufacturer } = splitSystemName(system.name);
-  const pctStr = formatPercent(system.haveCount, system.totalRoms, 1);
-  const haveWidth = system.totalRoms > 0 ? (system.haveCount / system.totalRoms) * 100 : 0;
-  const badWidth = system.totalRoms > 0 ? (system.badHashCount / system.totalRoms) * 100 : 0;
+  const visual = getSystemVisual(system.name, system.catalogId);
+  const pctStr = formatPercent(system.haveCount, system.totalRoms, 0);
+  const denom = system.totalRoms > 0 ? system.totalRoms : 1;
+  const haveWidth = (system.haveCount / denom) * 100;
+  const partialWidth = ((system.partialCount ?? 0) / denom) * 100;
+  const badWidth = (system.badHashCount / denom) * 100;
 
   return (
-    <div className="group rounded-2xl border border-border-subtle bg-surface-card/75 hover:bg-surface-card hover:border-border-strong hover:-translate-y-0.5 transition-all p-3.5 flex flex-col gap-3.5 shadow-sm hover:shadow-lg hover:shadow-black/30">
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={() => onOpenSystem(system.id)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onOpenSystem(system.id);
+        }
+      }}
+      className="group relative rounded-2xl border border-border-subtle bg-surface-card hover:border-border-strong hover:-translate-y-0.5 transition-all overflow-hidden flex flex-col cursor-pointer shadow-sm hover:shadow-xl outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/60"
+    >
+      {/* Visual Console Showcase */}
       <div
-        onClick={() => onOpenSystem(system.id)}
-        className="relative w-full aspect-[4/3] rounded-xl overflow-hidden border border-border-subtle bg-gradient-to-br from-indigo-500/[0.08] via-surface-elevated to-zinc-950 flex items-center justify-center cursor-pointer"
+        className="relative w-full aspect-[16/10] flex items-center justify-center overflow-hidden"
+        style={{
+          background: `radial-gradient(circle at 50% 42%, ${visual.accentHex}2a, transparent 72%), var(--color-surface-elevated)`,
+        }}
       >
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,rgba(99,102,241,0.12),transparent_65%)] pointer-events-none" />
-        <Gamepad2 className="w-10 h-10 text-zinc-600/80 group-hover:text-indigo-400/80 group-hover:scale-105 transition-all relative z-10" />
+        <div
+          className="absolute top-0 left-0 right-0 h-[2px] opacity-85"
+          style={{ backgroundColor: visual.accentHex }}
+        />
+
+        <ConsoleIcon
+          systemName={system.name}
+          catalogId={system.catalogId}
+          className="w-14 h-14 group-hover:scale-105 transition-transform duration-200"
+        />
+
+        {!system.romFolder && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onLinkFolder(system.id);
+            }}
+            className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-surface-base/85 backdrop-blur-sm border border-amber-500/35 text-[10px] font-medium text-amber-500 hover:bg-amber-500/15 transition-colors cursor-pointer"
+          >
+            Link folder
+          </button>
+        )}
 
         {hasManufacturer && (
-          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-zinc-950/75 backdrop-blur-sm border border-border-subtle text-[10px] font-medium text-zinc-400 max-w-[70%] truncate">
+          <span className="absolute bottom-2.5 left-2.5 text-[10px] font-medium text-ink-muted truncate max-w-[65%]">
             {manufacturer}
           </span>
         )}
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDeleteSystem(system.id);
-          }}
-          title="Remove system"
-          className="absolute top-2 right-2 p-1.5 rounded-lg bg-zinc-950/75 backdrop-blur-sm border border-border-subtle text-zinc-400 opacity-0 group-hover:opacity-100 hover:text-rose-400 hover:border-rose-500/30 transition-all cursor-pointer z-20"
+        <span
+          className="absolute bottom-2.5 right-2.5 px-1.5 py-0.5 rounded text-[9px] font-bold tracking-wider text-white/95 shadow-sm"
+          style={{ backgroundColor: visual.accentHex }}
         >
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
-      </div>
+          {visual.code}
+        </span>
 
-      <div className="text-center px-1 min-h-[2.75rem] flex flex-col items-center justify-center">
-        <button
-          type="button"
-          onClick={() => onOpenSystem(system.id)}
-          title={system.name}
-          className="text-sm font-semibold tracking-tight text-zinc-100 group-hover:text-indigo-300 transition-colors line-clamp-2 leading-snug cursor-pointer"
+        {/* Hover Actions Menu */}
+        <div
+          ref={menuRef}
+          className="absolute top-2 right-2 z-20"
+          onClick={(e) => e.stopPropagation()}
         >
-          {consoleName}
-        </button>
-        <p className="text-[11px] text-zinc-500 mt-0.5 tabular-nums truncate max-w-full">
-          {system.version ? `v${system.version} · ` : ""}
-          {system.totalRoms.toLocaleString()} ROMs
-        </p>
-      </div>
+          <button
+            type="button"
+            aria-label={`Actions for ${consoleName}`}
+            onClick={() => setMenuOpen((v) => !v)}
+            className={`p-1.5 rounded-lg bg-surface-base/85 backdrop-blur-sm border border-border-subtle text-ink-secondary hover:text-ink-primary transition-opacity cursor-pointer ${
+              menuOpen
+                ? "opacity-100"
+                : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+            }`}
+          >
+            <MoreHorizontal className="w-3.5 h-3.5" />
+          </button>
 
-      <div className="space-y-2">
-        <div className="h-1.5 w-full rounded-full bg-zinc-800/90 overflow-hidden flex">
-          <div
-            className="h-full bg-gradient-to-r from-indigo-500 to-sky-400 transition-all duration-300"
-            style={{ width: `${haveWidth}%` }}
-          />
-          {system.badHashCount > 0 && (
-            <div
-              className="h-full bg-rose-500 transition-all duration-300"
-              style={{ width: `${badWidth}%` }}
-            />
+          {menuOpen && (
+            <div className="absolute right-0 mt-1.5 w-44 rounded-xl bg-surface-elevated border border-border-strong shadow-2xl py-1 text-xs">
+              {system.romFolder && (
+                <button
+                  type="button"
+                  disabled={isScanning}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onScanSystem(system.id);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-ink-primary hover:bg-surface-hover disabled:opacity-40 flex items-center gap-2 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-indigo-400" />
+                  Scan Console
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onLinkFolder(system.id);
+                }}
+                className="w-full px-3 py-1.5 text-left text-ink-primary hover:bg-surface-hover flex items-center gap-2 cursor-pointer"
+              >
+                <FolderOpen className="w-3.5 h-3.5 text-ink-muted" />
+                {system.romFolder ? "Change Folder..." : "Link ROM Folder..."}
+              </button>
+              <div className="my-1 border-t border-border-subtle" />
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onDeleteSystem(system.id);
+                }}
+                className="w-full px-3 py-1.5 text-left text-rose-500 hover:bg-rose-500/10 flex items-center gap-2 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Remove Console
+              </button>
+            </div>
           )}
         </div>
-        <div className="grid grid-cols-3 items-end gap-1">
-          <div className="text-left">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-500">Have</div>
-            <div className="text-xs font-semibold tabular-nums text-emerald-400">
-              {system.haveCount.toLocaleString()}
-            </div>
-          </div>
-          <div className="text-center">
-            <div
-              className={`text-base font-bold tabular-nums leading-none pb-0.5 ${getPercentColorClass(
+      </div>
+
+      {/* Minimal Console Info */}
+      <div className="p-3.5 space-y-2.5 flex-1 flex flex-col justify-between">
+        <div className="space-y-0.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3
+              title={system.name}
+              className="text-sm font-semibold tracking-tight text-ink-primary group-hover:text-indigo-400 transition-colors truncate"
+            >
+              {consoleName}
+            </h3>
+            <span
+              className={`text-xs font-bold tabular-nums shrink-0 ${getPercentColorClass(
                 system.haveCount,
                 system.totalRoms
               )}`}
             >
               {pctStr}%
-            </div>
+            </span>
           </div>
-          <div className="text-right">
-            <div className="text-[10px] uppercase tracking-wider text-zinc-500">Missing</div>
-            <div className="text-xs font-semibold tabular-nums text-amber-400">
-              {system.missingCount.toLocaleString()}
-            </div>
-          </div>
+          <p className="text-[11px] text-ink-muted tabular-nums truncate">
+            {system.haveCount.toLocaleString()} / {system.totalRoms.toLocaleString()} games
+            {(system.matchedSize ?? 0) > 0 ? ` · ${formatBytes(system.matchedSize)}` : ""}
+          </p>
         </div>
-      </div>
 
-      <div className="mt-auto pt-3 border-t border-border-subtle space-y-2.5">
-        <button
-          type="button"
-          onClick={() => onLinkFolder(system.id)}
-          title={system.romFolder ?? "Click to link ROM folder"}
-          className="w-full flex items-center justify-center gap-1.5 text-[11px] text-zinc-400 hover:text-zinc-200 transition-colors cursor-pointer px-1"
-        >
-          <FolderOpen className="w-3 h-3 shrink-0 text-zinc-500" />
-          <span className="truncate font-mono">
-            {system.romFolder ? formatTailPath(system.romFolder) : "Link ROM folder..."}
-          </span>
-        </button>
-
-        <div className={`grid gap-2 ${system.romFolder ? "grid-cols-2" : "grid-cols-1"}`}>
-          <button
-            type="button"
-            onClick={() => onOpenSystem(system.id)}
-            className="px-2.5 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/25 text-indigo-300 text-xs font-medium flex items-center justify-center gap-1 transition-colors cursor-pointer"
-          >
-            Browse
-            <ArrowRight className="w-3 h-3" />
-          </button>
-          {system.romFolder && (
-            <button
-              type="button"
-              onClick={() => onScanSystem(system.id)}
-              disabled={isScanning}
-              className="px-2.5 py-1.5 rounded-lg bg-zinc-800/80 hover:bg-zinc-700/80 border border-border-subtle disabled:opacity-40 text-zinc-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <RefreshCw className={`w-3 h-3 ${isScanning ? "animate-spin" : ""}`} />
-              Rescan
-            </button>
+        <div className="h-[3px] w-full rounded-full bg-surface-hover overflow-hidden flex">
+          <div
+            className="h-full bg-emerald-500 transition-all"
+            style={{ width: `${haveWidth}%` }}
+          />
+          {partialWidth > 0 && (
+            <div
+              className="h-full bg-sky-500 transition-all"
+              style={{ width: `${partialWidth}%` }}
+            />
+          )}
+          {badWidth > 0 && (
+            <div className="h-full bg-rose-500 transition-all" style={{ width: `${badWidth}%` }} />
           )}
         </div>
       </div>

@@ -26,7 +26,14 @@ pub fn inspect_file(
         "zip" => inspect_zip(path),
         "7z" | "rar" => inspect_7z(path, seven_zip_path),
         "chd" => inspect_chd(path).into_iter().collect(),
-        "ciso" => inspect_ciso(path).into_iter().collect(),
+        "rvz" | "wia" => inspect_rvz_wia(path).into_iter().collect(),
+        "cso" | "zso" => crate::services::scanner::cso::inspect_psp_cso_or_zso(path)
+            .into_iter()
+            .collect(),
+        "ciso" => crate::services::scanner::cso::inspect_psp_cso_or_zso(path)
+            .or_else(|| inspect_ciso(path))
+            .into_iter()
+            .collect(),
         "iso" => {
             if let Some(nkit) = inspect_nkit_iso(path) {
                 vec![nkit]
@@ -143,6 +150,7 @@ fn inspect_zip_archive<R: Read + Seek>(
             disc_num: None,
             disc_rev: None,
             disc_title: None,
+            verified_format: Some("zip".to_string()),
         });
     }
     out
@@ -183,6 +191,67 @@ fn compute_zip_member_headerless_crc<R: Read + Seek>(
 }
 
 fn inspect_7z(path: &Path, seven_zip_path: &str) -> Vec<ScannedCandidate> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // Pure-Rust .7z header inspection — zero external binaries required!
+    if ext == "7z" {
+        if let Some(entries) = inspect_7z_native(path) {
+            if !entries.is_empty() {
+                return entries;
+            }
+        }
+    }
+
+    // Fallback to external 7z.exe for .rar or encrypted/unsupported .7z archives
+    inspect_7z_external(path, seven_zip_path)
+}
+
+fn inspect_7z_native(path: &Path) -> Option<Vec<ScannedCandidate>> {
+    let archive = sevenz_rust2::Archive::open(path).ok()?;
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let file_path = path.display().to_string();
+
+    let mut out = Vec::new();
+    for entry in &archive.files {
+        if entry.is_directory() {
+            continue;
+        }
+        let crc = if entry.has_crc {
+            Some(format!("{:08x}", entry.crc))
+        } else {
+            None
+        };
+        out.push(ScannedCandidate {
+            file_path: file_path.clone(),
+            file_name: file_name.clone(),
+            archive_member: Some(entry.name().to_string()),
+            size: entry.size() as i64,
+            crc,
+            md5: None,
+            sha1: None,
+            headerless_size: None,
+            headerless_crc: None,
+            headerless_md5: None,
+            headerless_sha1: None,
+            disc_game_id: None,
+            disc_num: None,
+            disc_rev: None,
+            disc_title: None,
+            verified_format: Some("7z".to_string()),
+        });
+    }
+    Some(out)
+}
+
+fn inspect_7z_external(path: &Path, seven_zip_path: &str) -> Vec<ScannedCandidate> {
     if seven_zip_path.trim().is_empty() || !Path::new(seven_zip_path).exists() {
         return vec![];
     }
@@ -230,6 +299,7 @@ fn inspect_7z(path: &Path, seven_zip_path: &str) -> Vec<ScannedCandidate> {
                     disc_num: None,
                     disc_rev: None,
                     disc_title: None,
+                    verified_format: Some("7z".to_string()),
                 });
             }
             cur_path = None;
@@ -268,13 +338,14 @@ fn inspect_7z(path: &Path, seven_zip_path: &str) -> Vec<ScannedCandidate> {
             disc_num: None,
             disc_rev: None,
             disc_title: None,
+            verified_format: Some("7z".to_string()),
         });
     }
 
     out
 }
 
-fn inspect_chd(path: &Path) -> Option<ScannedCandidate> {
+pub(crate) fn inspect_chd(path: &Path) -> Option<ScannedCandidate> {
     let mut file = File::open(path).ok()?;
     let file_size = file.metadata().ok()?.len() as i64;
     let file_name = path
@@ -327,6 +398,7 @@ fn inspect_chd(path: &Path) -> Option<ScannedCandidate> {
         disc_num: None,
         disc_rev: None,
         disc_title: None,
+        verified_format: Some("chd".to_string()),
     })
 }
 
@@ -397,6 +469,7 @@ fn inspect_nkit_iso(path: &Path) -> Option<ScannedCandidate> {
         disc_num,
         disc_rev,
         disc_title,
+        verified_format: Some("loose".to_string()),
     })
 }
 
@@ -443,5 +516,106 @@ fn inspect_ciso(path: &Path) -> Option<ScannedCandidate> {
         disc_num,
         disc_rev,
         disc_title,
+        verified_format: Some("cso".to_string()),
     })
+}
+
+/// Native pure-Rust RVZ / WIA header parser (GameCube / Wii disc ID, disc num, rev, title).
+pub fn inspect_rvz_wia(path: &Path) -> Option<ScannedCandidate> {
+    let mut file = File::open(path).ok()?;
+    let file_size = file.metadata().ok()?.len() as i64;
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+
+    let mut buf = [0u8; 0x100];
+    let n = read_up_to(&mut file, &mut buf);
+    if n < 0xB8 || (&buf[0..4] != b"RVZ\x01" && &buf[0..4] != b"WIA\x01") {
+        return None;
+    }
+
+    // WIA/RVZ stores the embedded GameCube/Wii disc header starting at offset 0x58
+    let (disc_game_id, disc_num, disc_rev, disc_title) =
+        parse_gc_wii_disc_header(&buf[0x58..0xB8]).unwrap_or((None, None, None, None));
+
+    Some(ScannedCandidate {
+        file_path: path.display().to_string(),
+        file_name,
+        archive_member: None,
+        size: file_size,
+        crc: None,
+        md5: None,
+        sha1: None,
+        headerless_size: None,
+        headerless_crc: None,
+        headerless_md5: None,
+        headerless_sha1: None,
+        disc_game_id,
+        disc_num,
+        disc_rev,
+        disc_title,
+        verified_format: Some("rvz".to_string()),
+    })
+}
+
+pub fn verify_chd_file(path: &Path, chdman_path: &str) -> Result<String, String> {
+    if chdman_path.trim().is_empty() || !Path::new(chdman_path).exists() {
+        return Err("chdman is not configured or installed.".to_string());
+    }
+    let output = no_window_command(chdman_path)
+        .args(["verify", "-i", &path.display().to_string()])
+        .output()
+        .map_err(|e| format!("Failed to run chdman verify: {e}"))?;
+    if output.status.success() {
+        Ok("CHD verified successfully.".to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Err(format!("CHD verification failed: {} {}", stdout.trim(), stderr.trim()).trim().to_string())
+    }
+}
+
+pub fn verify_rvz_file(path: &Path, dolphin_tool_path: &str) -> Result<String, String> {
+    if dolphin_tool_path.trim().is_empty() || !Path::new(dolphin_tool_path).exists() {
+        return Err("DolphinTool is not configured or installed.".to_string());
+    }
+    let output = no_window_command(dolphin_tool_path)
+        .args(["verify", "-i", &path.display().to_string()])
+        .output()
+        .map_err(|e| format!("Failed to run DolphinTool verify: {e}"))?;
+    if output.status.success() {
+        Ok("RVZ/WIA verified successfully.".to_string())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Err(format!("RVZ verification failed: {} {}", stdout.trim(), stderr.trim()).trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod rvz_tests {
+    use super::*;
+
+    #[test]
+    fn parses_synthetic_rvz_header_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("Metroid Prime (USA).rvz");
+        let mut buf = vec![0u8; 0x100];
+        buf[0..4].copy_from_slice(b"RVZ\x01");
+        buf[0x58..0x5C].copy_from_slice(b"GM8E");
+        buf[0x58 + 6] = 0; // Disc 1
+        buf[0x58 + 7] = 2; // Rev 2
+        buf[0x58 + 0x1C..0x58 + 0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]); // GC magic
+        buf[0x58 + 0x20..0x58 + 0x2D].copy_from_slice(b"Metroid Prime");
+        std::fs::write(&path, &buf).unwrap();
+
+        let cand = inspect_rvz_wia(&path).unwrap();
+        assert_eq!(cand.disc_game_id.as_deref(), Some("GM8E"));
+        assert_eq!(cand.disc_num, Some(0));
+        assert_eq!(cand.disc_rev, Some(2));
+        assert_eq!(cand.disc_title.as_deref(), Some("Metroid Prime"));
+        assert_eq!(cand.verified_format.as_deref(), Some("rvz"));
+    }
 }

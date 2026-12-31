@@ -1,4 +1,5 @@
 use crate::services::classify::classify_rom;
+use crate::services::dat_parser::extract_revision_score;
 use crate::services::scanner::matcher::normalize_title_key;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -9,6 +10,20 @@ pub struct OneG1RCandidate<'a> {
     pub game_name: &'a str,
     pub rom_name: &'a str,
     pub region: &'a str,
+    pub status: &'a str,
+}
+
+pub struct OneG1RGameCandidate<'a> {
+    pub id: i64,
+    pub system_id: i64,
+    pub name: &'a str,
+    pub clone_of: Option<&'a str>,
+    pub parent_game_id: Option<i64>,
+    pub region: &'a str,
+    pub languages: &'a str,
+    pub classification: &'a str,
+    pub revision_score: i32,
+    pub disc_number: Option<i32>,
     pub status: &'a str,
 }
 
@@ -31,7 +46,10 @@ pub fn parse_region_order(raw: &str) -> Vec<String> {
     }
 }
 
-fn extract_part_key(game_name: &str) -> String {
+fn extract_part_key(game_name: &str, disc_number: Option<i32>) -> String {
+    if let Some(d) = disc_number {
+        return format!("disc {}", d);
+    }
     let lower = game_name.to_lowercase();
     let mut rest = lower.as_str();
     while let Some(open) = rest.find('(') {
@@ -52,47 +70,6 @@ fn extract_part_key(game_name: &str) -> String {
     String::new()
 }
 
-fn extract_revision_score(game_name: &str) -> i32 {
-    let lower = game_name.to_lowercase();
-    let mut score = 0i32;
-    let mut rest = lower.as_str();
-    while let Some(open) = rest.find('(') {
-        let after = &rest[open + 1..];
-        let Some(close) = after.find(')') else {
-            break;
-        };
-        let inside = after[..close].trim();
-        if let Some(rev_str) = inside.strip_prefix("rev ") {
-            let r = rev_str.trim();
-            if let Ok(n) = r.parse::<i32>() {
-                score = score.max(n * 100);
-            } else if r.len() == 1 {
-                let b = r.as_bytes()[0];
-                if b.is_ascii_lowercase() {
-                    score = score.max(((b - b'a' + 1) as i32) * 100);
-                }
-            }
-        } else if let Some(ver_str) = inside.strip_prefix('v') {
-            let parts: Vec<&str> = ver_str.split('.').collect();
-            if let Some(Ok(maj)) = parts.first().map(|p| p.parse::<i32>()) {
-                let min = parts
-                    .get(1)
-                    .and_then(|p| {
-                        p.chars()
-                            .take_while(|c| c.is_ascii_digit())
-                            .collect::<String>()
-                            .parse::<i32>()
-                            .ok()
-                    })
-                    .unwrap_or(0);
-                score = score.max(maj * 100 + min);
-            }
-        }
-        rest = &after[close + 1..];
-    }
-    score
-}
-
 fn region_priority(region: &str, order: &[String]) -> usize {
     let reg_lower = region.to_lowercase();
     let mut other_idx = order.len();
@@ -106,6 +83,123 @@ fn region_priority(region: &str, order: &[String]) -> usize {
         }
     }
     other_idx
+}
+
+fn language_tiebreak(languages: &str) -> u8 {
+    let lower = languages.to_lowercase();
+    if lower.is_empty() || lower.split(',').any(|l| l.trim() == "en") {
+        0
+    } else {
+        1
+    }
+}
+
+pub fn select_1g1r_game_ids<'a, I>(candidates: I, region_order_raw: &str) -> HashSet<i64>
+where
+    I: IntoIterator<Item = OneG1RGameCandidate<'a>>,
+{
+    let items: Vec<OneG1RGameCandidate<'a>> = candidates.into_iter().collect();
+    let order = parse_region_order(region_order_raw);
+
+    // Map (system_id, lowercase_name) -> parent_key so cloneof chains resolve cleanly
+    let mut name_to_id: HashMap<(i64, String), i64> = HashMap::new();
+    let mut parent_by_id: HashMap<i64, i64> = HashMap::new();
+    for g in &items {
+        name_to_id.insert((g.system_id, g.name.to_lowercase()), g.id);
+        if let Some(pid) = g.parent_game_id {
+            parent_by_id.insert(g.id, pid);
+        }
+    }
+    for g in &items {
+        if let std::collections::hash_map::Entry::Vacant(e) = parent_by_id.entry(g.id) {
+            if let Some(clone_name) = g.clone_of.filter(|s| !s.trim().is_empty()) {
+                if let Some(&pid) = name_to_id.get(&(g.system_id, clone_name.to_lowercase())) {
+                    if pid != g.id {
+                        e.insert(pid);
+                    }
+                }
+            }
+        }
+    }
+
+    let find_root = |start_id: i64| -> i64 {
+        let mut cur = start_id;
+        let mut steps = 0usize;
+        while let Some(&p) = parent_by_id.get(&cur) {
+            if p == cur || steps >= 8 {
+                break;
+            }
+            cur = p;
+            steps += 1;
+        }
+        cur
+    };
+
+    let parents_with_children: HashSet<i64> = parent_by_id.values().copied().collect();
+
+    #[derive(Hash, PartialEq, Eq)]
+    enum GroupKey {
+        ParentClone(i64, i64, String),
+        Title(i64, String, String),
+    }
+
+    type RankTuple = (u8, usize, u8, Reverse<i32>, u8, i64);
+    let mut best_by_group: HashMap<GroupKey, (RankTuple, i64)> = HashMap::new();
+
+    for cand in &items {
+        if matches!(cand.classification, "bios" | "prototype" | "hack") {
+            continue;
+        }
+
+        let part_key = extract_part_key(cand.name, cand.disc_number);
+        let root_id = find_root(cand.id);
+        let has_clone_relation =
+            root_id != cand.id || parents_with_children.contains(&cand.id);
+
+        let group_key = if has_clone_relation {
+            GroupKey::ParentClone(cand.system_id, root_id, part_key)
+        } else {
+            let title_key = normalize_title_key(cand.name);
+            let group_title = if title_key.is_empty() {
+                cand.name.to_lowercase()
+            } else {
+                title_key
+            };
+            GroupKey::Title(cand.system_id, group_title, part_key)
+        };
+
+        let class_rank: u8 = if cand.classification == "homebrew" {
+            1
+        } else {
+            0
+        };
+        let reg_rank = region_priority(cand.region, &order);
+        let lang_rank = language_tiebreak(cand.languages);
+        let rev_score = cand.revision_score;
+        let status_rank: u8 = match cand.status {
+            "have" => 0,
+            "partial" => 1,
+            "bad_hash" => 2,
+            _ => 3,
+        };
+
+        let rank = (
+            class_rank,
+            reg_rank,
+            lang_rank,
+            Reverse(rev_score),
+            status_rank,
+            cand.id,
+        );
+        match best_by_group.get(&group_key) {
+            Some((best_rank, _)) if *best_rank <= rank => {}
+            _ => {
+                best_by_group.insert(group_key, (rank, cand.id));
+            }
+        }
+    }
+
+    best_by_group.into_values().map(|(_, id)| id).collect()
 }
 
 pub fn select_1g1r_ids<'a, I>(candidates: I, region_order_raw: &str) -> HashSet<i64>
@@ -129,7 +223,7 @@ where
         } else {
             title_key
         };
-        let part_key = extract_part_key(cand.game_name);
+        let part_key = extract_part_key(cand.game_name, None);
 
         let class_rank: u8 = if class == "homebrew" { 1 } else { 0 };
         let reg_rank = region_priority(cand.region, &order);
@@ -218,5 +312,54 @@ mod tests {
         assert!(!winners.contains(&2));
         assert!(!winners.contains(&5));
         assert!(!winners.contains(&6));
+    }
+
+    #[test]
+    fn groups_parent_clone_games_using_cloneof_graph() {
+        let games = vec![
+            OneG1RGameCandidate {
+                id: 1,
+                system_id: 1,
+                name: "Rockman X (Japan)",
+                clone_of: None,
+                parent_game_id: None,
+                region: "Japan",
+                languages: "Ja",
+                classification: "retail",
+                revision_score: 0,
+                disc_number: None,
+                status: "missing",
+            },
+            OneG1RGameCandidate {
+                id: 2,
+                system_id: 1,
+                name: "Mega Man X (USA)",
+                clone_of: Some("Rockman X (Japan)"),
+                parent_game_id: Some(1),
+                region: "USA",
+                languages: "En",
+                classification: "retail",
+                revision_score: 0,
+                disc_number: None,
+                status: "missing",
+            },
+            OneG1RGameCandidate {
+                id: 3,
+                system_id: 1,
+                name: "Mega Man X (Europe)",
+                clone_of: Some("Rockman X (Japan)"),
+                parent_game_id: Some(1),
+                region: "Europe",
+                languages: "En",
+                classification: "retail",
+                revision_score: 0,
+                disc_number: None,
+                status: "have",
+            },
+        ];
+
+        let winners = select_1g1r_game_ids(games, "USA,World,Europe,Japan,Other");
+        assert_eq!(winners.len(), 1);
+        assert!(winners.contains(&2));
     }
 }
